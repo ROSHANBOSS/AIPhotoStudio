@@ -1,52 +1,32 @@
 # Roadmap for personal photo editing
 
-[简体中文](roadmap.md) · [Home](../README.en.md) · [Released features and known limitations](../CHANGELOG.md)
+[简体中文](roadmap.md) · [Home](../README.en.md) · [Measurements and limitations](../CHANGELOG.md)
 
-This roadmap focuses on everyday photos, portraits, group shots and covers. Items 41–65 are proposals. Versions and dates are still open. Our immediate priorities are finding drafts after an upgrade (48), showing whether an edit was saved (49), reducing slider lag (54), and correcting mistakes in person detection (55).
+## Four proposals under consideration
 
-## Import, edit and share
+Items 89–92 have no committed release date. The first two address losing files during a move and overlooking private text when sharing. The others cover time spent matching faces or repeating exports.
 
-| No. | Plan | What success looks like |
+| Item | Proposed change | How to check it |
 | --- | --- | --- |
-| 41 | Drag photos into the library or paste a screenshot | Reopen the photo after the source app closes. Transparent edges survive the import. |
-| 42 | Name and save export settings | Reuse a “Chat photo” or “Application photo” preset and verify the dimensions and file size of the result. |
-| 43 | Open large RAW files faster | Measure time to the first editable preview and peak memory. Switching photos cancels the previous decode. |
-| 44 | Refine cutout edges around hair, glasses and shoulders | Check against dark and light backgrounds, recover fine strands and glasses arms, and remove edge halos. |
-| 45 | Keep several looks for one original | A natural version and a warm version can each have their own crop, masks, undo history and export. |
-| 46 | Test more phone photos and lower-spec Windows PCs | Use backlit faces, night scenes and groups with small faces to measure detection errors, correction time and slider lag. |
-| 47 | Understand more offline English editing requests | Different phrasings and combined requests produce a reviewable proposal that respects locked controls and the selected person. |
+| 89 | Pack a selected album’s originals and drafts together. Show file count, size and offline originals before copying. | Open the carried JPEGs, RAWs and drafts in an empty library. Compare history, pixels and original hashes. List each missing file. |
+| 90 | Mark a part of a screenshot for a full-resolution local check of small phone numbers and email addresses. Allow manual boxes. | Measure matches and false positives on clear text, small print and ordinary numbers. Reopen the export to verify every confirmed redaction. |
+| 91 | Number several profile suggestions on the group photo itself. Adjust, accept or skip each in place. | Review a three-person photo out of order, then check editing history and neighboring pixels before and after confirmation. |
+| 92 | Filter the library by photos never exported, edited since export or missing their last output file. | Try two originals with the same name, two export sizes and an undo. Re-exporting should update only that photo and size. |
 
-## Libraries, drafts and recovery
+## Progress in the 0.5.1-dev.5 preview
 
-| No. | Plan | What success looks like |
+Version 0.5.0 is the public baseline for items 01–40. Items 41–88 have since reached this preview. The performance figures come from same-machine development comparisons. [This pre-release](https://github.com/ROSHANBOSS/AIPhotoStudio/releases/tag/v0.5.1-dev.5) · [Previous 0.5.0 release](https://github.com/ROSHANBOSS/AIPhotoStudio/releases/tag/v0.5.0)
+
+| Items | In the preview | Scope |
 | --- | --- | --- |
-| 48 | Help find the old library after an upgrade | When a library opens empty, show its location and the photo and draft counts in possible old libraries. Offer to resume, restore or start fresh. |
-| 49 | Make save status clear | Distinguish a preview, a saved draft and an applied edit. A failed write preserves the work on screen so the user can retry and recover the last stroke. |
-| 50 | Gather unfinished drafts in one place | Open a photo straight into its crop, brush or redaction tool. Completed items leave the draft list. |
-| 51 | Reopen restored libraries from a recent list | Tell libraries with the same name apart after a restart. Keep the location visible when an external drive is disconnected. |
-| 52 | Show which originals must travel with a backup | Count originals on external drives and those currently offline, so users know what to copy to a new PC. |
-| 53 | Retry an interrupted export or backup | If a drive fills up or disconnects, choose another destination. Keep earlier successful files and identify incomplete output. |
-
-## Preview, people and local adjustments
-
-| No. | Plan | What success looks like |
-| --- | --- | --- |
-| 54 | Make exposure and mask sliders feel more responsive | See the adjustment while dragging and a detailed preview on release. Measure typical and slower responses for both JPEG and large RAW files. |
-| 55 | Correct false or missed person detections | Dismiss a graphic mistaken for a person on a cover, or add a missed person in a group. Preview the target and keep corrections after reopening. |
-| 56 | Intersect or subtract two masks | Brighten just the sunlit half of a face, with an editable edge preview and undo. |
-| 57 | Compare the same detail at 100% | Drag a divider across an eye, strand of hair or text edge while the before and after views stay at the same position and zoom. |
-
-## Sharing and everyday controls
-
-| No. | Plan | What success looks like |
-| --- | --- | --- |
-| 58 | Export several sizes in one operation | Make an avatar, a chat photo and a high-resolution copy from one original, each with its own framing, dimensions and size limit. |
-| 59 | Show safe areas for avatars and covers | Preview a circular avatar crop or a banner overlay to see whether a face or title will be cut off. Guides only appear in the editor. |
-| 60 | Improve keyboard editing and display scaling | Switch people, refine masks and undo strokes with the keyboard. Focus stays visible at 150% and 200% Windows scaling. |
-| 61 | Clarify who an AI request refers to | For “brighten her face” in a group shot, let the user choose the person and preview the affected area before applying the edit. |
-| 62 | Review privacy before sharing | Check redactions, crop boundaries and what happens to location metadata in one place. Verify both exported files and images copied to the clipboard. |
-| 63 | Pin frequently used tools | Keep exposure, crop or the mask brush within reach across restarts and language changes. |
-| 64 | Preview a diagnostic summary before sharing it | Review the version, photo format and steps to reproduce. Photos, full file paths and secrets are excluded by default. |
-| 65 | Redesign the workspace around the editing workflow | Arrange the main actions in editing order: import, adjust, compare and export. Keep frequent tools easy to find, reveal advanced options on demand, and use consistent labels, icons, type sizes, spacing, contrast and selection states. |
-
-**How will we evaluate the redesign?** Ask first-time users to brighten and export a photo, adjust just one person in a group, and resume a draft after closing the app. Compare completion time, wrong turns and requests for help against the current interface. Test both languages and Windows display scaling so users can identify the active tool, selected person and next action.
+| 41–45 | Drop photos or paste screenshots (41), name sharing presets (42), reduce memory pressure when preparing a large RAW (43), sample both sides when refining edges (44), and keep independent edits for one original (45). | Fine hair can still need brush work. Large RAWs take time to open. |
+| 46–47 | Add difficult phone portraits and CPU-limited preview tests (46). Expand combined offline requests in English (47). | Physical low-memory laptops and human correction times still need testing. The assistant understands a limited vocabulary. |
+| 48–53 | Choose an old library or restore a backup (48), check and retry draft saves (49), list unfinished drafts (50), locate recent or offline libraries (51), inventory originals before backup (52), and change destinations after a failed export or backup (53). | Originals referenced through the file picker must travel separately. |
+| 54–57 | Preview while dragging and render detail on release (54), dismiss a false detection or mark a missed face (55), intersect or subtract masks (56), and compare the same spot at 1:1 (57). | Outlines support local light and color. Reshaping features requires full face landmarks. |
+| 58–65 | Export several sizes (58), check avatar and cover safe areas (59), refine edges and select people by keyboard (60), select the person for a local assistant request (61), review redactions, crop and metadata before sharing (62), pin tools (63), preview a feedback summary (64), and simplify the empty-library screen (65). Also adds a luminance/RGB histogram switch. | The three-column editor is retained. High-DPI checks used WebView2 process scaling at 150% and 200%. |
+| 66–69 | Open a photo from Explorer (66), add editable text, arrows and boxes (67), remember each photo’s framing for each export preset (68), and schedule optional recovery points (69). | Scheduled checks run while the app is open. |
+| 70–73 | Compare picks from 3–10 selected family burst photos (70), use Windows OCR to find phone numbers and email addresses (71), make a 2–4 photo collage (72), and frame a photo against application requirements (73). | Smiling or partly hidden eyes need review. OCR can miss small print. Check the recipient’s current requirements. |
+| 74–78 | Verify an old-library copy and flag interrupted copies (74), click or draw a missed face (75), prioritize current slider input (76), simplify common exports (77), and undo library removal in place (78). | Make an entire-library backup before opening an older library. |
+| 79–83 | Reduce shaping strength on uncertain contours (79), hold Alt to reverse the brush at 100% (80), limit offline requests to a person or area (81), restore a draft’s tool, zoom and position (82), and compare two edited versions side by side (83). | Differently cropped versions link by relative position. Check adjacent people and straight background lines visually. |
+| 84–86 | Report identifiable HEIC color, orientation and HDR information (84), reuse decoded RAW data and cancel obsolete requests (85), and distinguish missing or failed models from a completed scan with no person found (86). | HEIC needs a system decoder. Output is SDR. One 50 MP OM-1 RAW took about six seconds to become editable. |
+| 87–88 | Prioritize the detailed preview on slider release (87). Offer reviewable outlines for some dimly lit profiles or faces cut by a frame edge (88). | In a two-logical-CPU test, exposure release P95 fell from 174 to 149 ms. Mask release stayed around 193 ms. An extreme one-eye crop was still missed. |

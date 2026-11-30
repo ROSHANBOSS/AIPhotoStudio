@@ -11,7 +11,7 @@ namespace AIPhotoStudio
     {
         private const string RecipeFormat = "AIPhotoStudio.recipe";
         private const string PresetFormat = "AIPhotoStudio.presets";
-        private const int PortableVersion = 14;
+        private const int PortableVersion = 16;
 
         private static bool V14Control(string key){return key=="frame_mirror"||LocalEdits.LayerOutputKey(key);}
 
@@ -45,11 +45,13 @@ namespace AIPhotoStudio
                 string mask=LocalEdits.Hash(values);
                 if(FrameGeometry.Active(values)||locks.Any(FrameGeometry.IsKey))schema=Math.Max(schema,7);
                 if(locks.Any(V13Control)||values.Any(p=>p.Value!=0&&V13Control(p.Key)))schema=Math.Max(schema,13);
-                if(locks.Any(V14Control)||values.Any(p=>V14Control(p.Key)&&p.Value!=LocalEdits.LayerDefault(p.Key)))schema=14;
+                if(locks.Any(V14Control)||values.Any(p=>V14Control(p.Key)&&p.Value!=LocalEdits.LayerDefault(p.Key)))schema=Math.Max(schema,14);
                 if(mask!=null&&checkedMasks.Add(mask))
                 {
                     var set=LocalEdits.ReadSet(values);
-                    if(set.HasV7Edits)schema=Math.Max(schema,13);
+                    if(set.HasAnnotations)schema=16;
+                    else if(set.HasV8Edits)schema=Math.Max(schema,15);
+                    else if(set.HasV7Edits)schema=Math.Max(schema,13);
                     else if(set.HasV6Edits)schema=Math.Max(schema,12);
                     else if(set.HasSampleRepair)schema=Math.Max(schema,11);
                     else if(set.HasHandDetail)schema=Math.Max(schema,10);
@@ -267,6 +269,10 @@ namespace AIPhotoStudio
             var bodies=frames.Where(f=>BodyAssets.ResourceHash(f.Values)!=null).GroupBy(f=>BodyAssets.ResourceHash(f.Values)).Select(g=>g.First()).ToList();
             var namedMasks=frames.Where(f=>HasMaskReference(f.Values)).GroupBy(f=>LocalEdits.Hash(f.Values))
                 .Select(g=>LocalEdits.ReadSet(g.First().Values)).Where(set=>set.sourceHash!=null).ToList();
+            if(IntegerArg(packet,"schemaVersion")<16&&namedMasks.Any(set=>set.HasAnnotations))
+                throw new ArgumentException("图片标注需要第 16 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<15&&namedMasks.Any(set=>set.HasV8Edits))
+                throw new ArgumentException("组合蒙版和手选人脸需要第 15 版交换配方。");
             if(IntegerArg(packet,"schemaVersion")<13&&namedMasks.Any(set=>set.HasV7Edits))
                 throw new ArgumentException("红眼标记需要第 13 版交换配方。");
             if(IntegerArg(packet,"schemaVersion")<12&&namedMasks.Any(set=>set.HasV6Edits))

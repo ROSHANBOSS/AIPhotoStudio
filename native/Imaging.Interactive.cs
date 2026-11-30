@@ -18,7 +18,8 @@ namespace AIPhotoStudio
             private readonly long[] access=new long[4];
             private long clock,generation;
             private readonly bool fullSize;
-            internal DragCache(bool fullSize=false){this.fullSize=fullSize;}
+            private readonly int maxPreviewPixels;
+            internal DragCache(bool fullSize=false,int maxPreviewPixels=512*512){this.fullSize=fullSize;this.maxPreviewPixels=maxPreviewPixels;}
             internal void Clear()
             {
                 lock(keys){generation++;Array.Clear(keys,0,keys.Length);Array.Clear(surfaces,0,surfaces.Length);}
@@ -42,7 +43,7 @@ namespace AIPhotoStudio
                 }
                 var surface=render();
                 long pixels=(long)surface.PixelWidth*surface.PixelHeight;
-                if(surface.IsFrozen&&(fullSize?pixels*8<=FullViewportCacheBytes:pixels<=512*512))
+                if(surface.IsFrozen&&(fullSize?pixels*8<=FullViewportCacheBytes:pixels<=maxPreviewPixels))
                     lock(keys)
                     {
                         if(started!=generation)return surface;

@@ -29,7 +29,7 @@ const artifacts = {
 
 };
 
-const runtimeFiles = [
+export const runtimeFiles = [
   'vision_bundle.mjs', 'wasm/vision_wasm_internal.js', 'wasm/vision_wasm_internal.wasm',
   'wasm/vision_wasm_nosimd_internal.js', 'wasm/vision_wasm_nosimd_internal.wasm'
 ];
@@ -84,25 +84,26 @@ function extractRuntime(tgz) {
   return found;
 }
 
-export async function restoreBodyAssets({ root = project, allowNetwork = false } = {}) {
+export const optionalModels = [artifacts.model, artifacts.face, artifacts.categories];
+
+export async function restoreBodyAssets({ root = project, allowNetwork = false, models = false } = {}) {
   const vendor = join(root, 'build', 'vendor');
-  const categories = await acquire(vendor, artifacts.categories, allowNetwork);
-  const model = await acquire(vendor, artifacts.model, allowNetwork);
-  const face = await acquire(vendor, artifacts.face, allowNetwork);
   const tgz = await acquire(vendor, artifacts.runtime, allowNetwork);
   const entries = extractRuntime(tgz);
-  const files = [{ name: 'pose_landmarker_lite.task', bytes: model.length, sha256: digest(model) },
-    { name: 'face_landmarker.task', bytes: face.length, sha256: digest(face) }];
+  const files = [];
   for (const relative of runtimeFiles) {
     const bytes = entries.get('package/' + relative);
     await writeChanged(join(vendor, 'BodyVision', relative), bytes);
     files.push({ name: relative, bytes: bytes.length, sha256: digest(bytes) });
   }
-  files.push({ name: 'selfie_multiclass_256x256.tflite', bytes: categories.length, sha256: digest(categories) });
-  return { runtimeVersion: '0.10.21', modelVersion: 'pose_landmarker_lite/float16/1', files };
+  if (models) for (const item of optionalModels) {
+    await acquire(vendor, item, allowNetwork);
+    files.push({ name: item.relative, bytes: item.size, sha256: item.sha });
+  }
+  return { runtimeVersion: '0.10.21', files };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const result = await restoreBodyAssets({ allowNetwork: process.argv.includes('--fetch') });
+  const result = await restoreBodyAssets({ allowNetwork: process.argv.includes('--fetch'), models: process.argv.includes('--models') });
   console.log(JSON.stringify(result, null, 2));
 }

@@ -57,7 +57,8 @@ export function Sidebar({state, filter, onFilter, busy, files, folder, sample, c
   },[photos]);
   const [foldersOpen, setFoldersOpen] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(false);
-  const [presetOpen, setPresetOpen] = useState(true);
+  const [presetOverride, setPresetOverride] = useState<boolean>();
+  const presetOpen = presetOverride ?? (photos.length > 0);
   const [personal, setPersonal] = useState(false);
   const presets = (personal ? state?.userPresets : state?.presets) || [];
   return <aside className="sidebar" aria-label="照片与预设">
@@ -77,7 +78,7 @@ export function Sidebar({state, filter, onFilter, busy, files, folder, sample, c
         </>}
       </div>
       <div className="presets-section">
-        <div className="section-heading"><button className="heading-button" onClick={()=>setPresetOpen(v=>!v)} aria-expanded={presetOpen}><h2>预设库</h2><Icon name="chevron" className={presetOpen?'':'folded'} size={12}/></button>
+        <div className="section-heading"><button className="heading-button" onClick={()=>setPresetOverride(!presetOpen)} aria-expanded={presetOpen}><h2>预设库</h2><Icon name="chevron" className={presetOpen?'':'folded'} size={12}/></button>
           <IconButton label="将当前调整保存为预设" icon="plus" size={15} disabled={!state?.document || busy} onClick={savePreset}/></div>
         {presetOpen && <>
           <div className="mini-tabs" aria-label="预设分类"><button className={!personal?'active':''} onClick={()=>setPersonal(false)}>内置 {state?.presets.length || 0}</button><button className={personal?'active':''} onClick={()=>setPersonal(true)}>我的 {state?.userPresets.length || 0}</button></div>
@@ -251,7 +252,7 @@ export function Filmstrip({photos, selected, choose, files, busy, open, toggle}:
     {open && <div className="film-row" ref={view.viewport} onScroll={view.onScroll} onKeyDown={view.onKeyDown}>
       {!!photos.length&&<div className="film-track" style={{width:view.length}}><div className={'film-items'+(view.length===undefined?'':' positioned')} ref={view.items} style={{left:view.offset}}>
         {photos.slice(view.first,view.end).map((p,i)=><button key={p.id} className={'film-image ' + (selected===p.id?'current':'')} data-photo-index={view.first+i} title={p.name} aria-label={'切换到 '+p.name} aria-current={selected===p.id} onClick={()=>choose(p)} disabled={busy}>
-          <Thumb photo={p}/><span className="film-index">{String(view.first+i+1).padStart(2,'0')}</span>{p.favorite&&<Icon name="star" className="film-star" size={10}/>}
+          <Thumb photo={p} editing={selected===p.id}/><span className="film-index">{String(view.first+i+1).padStart(2,'0')}</span>{p.favorite&&<Icon name="star" className="film-star" size={10}/>}
         </button>)}</div></div>}
       <button className="film-add" title="添加照片" aria-label="添加照片" onClick={files} disabled={busy}><Icon name="plus" size={17}/></button></div>}
   </section>;

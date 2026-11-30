@@ -77,6 +77,23 @@ namespace AIPhotoStudio
             return Visible[a] && Visible[b] && Distance(Points[a], Points[b]) > .011 && Along(a, b, .5) >= .22;
         }
 
+        internal double AutoConfidence(int a,int b)
+        {
+            var first=Points[a];var second=Points[b];
+            double visibility=Math.Min(first.Visibility,second.Visibility);
+            // Check local segmentation support and a bystander's silhouette around this body part.
+            // The normal renderer continues protecting donor pixels for every slider position.
+            double risk=0,maxSpan=Math.Max(.018,Distance(first,second)*.22);
+            foreach(var t in new[]{0.0,.5,1.0}){
+                double cx=first.X+(second.X-first.X)*t,cy=first.Y+(second.Y-first.Y)*t;
+                if(BodyAssets.Probability(Mask,cx,cy)<.65)risk=Math.Max(risk,.6);
+                foreach(var offset in new[]{-1.0,0,1.0})
+                    if(OtherPeople!=null&&BodyAssets.Probability(OtherPeople,cx+offset*maxSpan,cy)>.12)risk=Math.Max(risk,.75);
+            }
+            if(visibility<.80)risk=Math.Max(risk,.55);
+            return visibility*(1-risk);
+        }
+
         private static int TrimEdge(int[] counts, int discard, bool fromEnd)
         {
             int at = fromEnd ? counts.Length - 1 : 0, step = fromEnd ? -1 : 1;

@@ -9,7 +9,7 @@ type Candidate = {points:Point[];cx:number;cy:number;width:number;score:number;v
 const maxFaces=16;
 let loaded:Promise<Detector>|undefined;
 
-async function detector() {
+export async function loadPortraitModel() {
   if(!loaded)loaded=(async()=>{
     const base=new URL('./BodyVision/',document.baseURI);
     const vision:Vision=await import(/* @vite-ignore */ new URL('vision_bundle.mjs',base).href);
@@ -33,7 +33,7 @@ function encode(points:Point[]) {
 }
 
 async function observations(image:Input) {
-  const model=await detector();
+  const model=await loadPortraitModel();
   const width=image instanceof HTMLImageElement?image.naturalWidth:image.width;
   const height=image instanceof HTMLImageElement?image.naturalHeight:image.height;
   const candidates:Candidate[]=[];

@@ -88,7 +88,7 @@ namespace AIPhotoStudio
             regionTicket=ticket;
             ticket.Hash=await Task.Run(()=>work.OriginalHash(ticket.Id));
             string path=work.PathFor(ticket.Id);
-            int edge=(int)Math.Min(3072,Math.Max(1200,1200/Math.Max(w,h)));
+            int edge=Object.Equals(args.ContainsKey("pointScan")?args["pointScan"]:null,true)?4096:(int)Math.Min(3072,Math.Max(1200,1200/Math.Max(w,h)));
             var full=await Render(path,work.NeutralFor(ticket.Id,path,ticket.Revision),edge);
             int width=full.PixelWidth,height=full.PixelHeight;
             int left=(int)Math.Floor(x*width),top=(int)Math.Floor(y*height);
@@ -99,7 +99,7 @@ namespace AIPhotoStudio
             var image=Map(await EncodePreview(cropped));
             Selected(args);
             if(ticket!=regionTicket||ticket.Hash!=await Task.Run(()=>work.OriginalHash(ticket.Id)))throw new InvalidOperationException("补检请求或原片已改变，请重新框选。");
-            return new {token=ticket.Token,image=image["image"]};
+            return new {token=ticket.Token,image=image["image"],box=ticket.Region.Box};
         }
 
         private async Task<RegionTicket> CurrentRegion(Dictionary<string,object> args)

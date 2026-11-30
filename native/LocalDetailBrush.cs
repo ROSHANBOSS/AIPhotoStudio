@@ -31,12 +31,13 @@ namespace AIPhotoStudio
                 internal double Weight(int x,int y)
                 {
                     if(x<Left||x>Right||y<Top||y>Bottom)return 0;
-                    if(Edge!=null&&!Edge.Contains((x+.5)/Width,(y+.5)/Height))return 0;
+                    double opacity=Edge==null?1:Edge.Weight((x+.5)/Width,(y+.5)/Height);
+                    if(opacity==0)return 0;
                     double px=x-X,py=y-Y;
                     double t=LengthSquared==0?0:Clamp((px*Dx+py*Dy)/LengthSquared,0,1);
                     double dx=px-t*Dx,dy=py-t*Dy;
                     double f=Clamp(3*(1-Math.Sqrt(dx*dx+dy*dy)/Radius),0,1);
-                    return f*f*(3-2*f)*Stroke.strength;
+                    return f*f*(3-2*f)*Stroke.strength*opacity;
                 }
             }
             private readonly int width,height,columns,rows;

@@ -4,7 +4,7 @@ import type {ExportSettings} from './export-settings';
 import {MatteFilter} from './transparency';
 
 // Frame is the part of the source visible in a crop, or the part of the paper occupied by the photo.
-function frame(value:ExportSettings,width:number,height:number){
+export function outputFrame(value:ExportSettings,width:number,height:number){
   const ratio=(value.outputWidth||width)/(value.outputHeight||height)/(width/height);
   let w=1,h=1;
   if(value.layout==='crop'){w=Math.min(1,ratio);h=Math.min(1,1/ratio);}
@@ -14,7 +14,7 @@ function frame(value:ExportSettings,width:number,height:number){
 const unit=(n:number)=>clamp(n,0,1);
 
 export function PositionOutput({value,change,image,width,height}:{value:ExportSettings;change:(s:ExportSettings)=>void;image:string;width:number;height:number}){
-  const box=frame(value,width,height),pad=value.layout==='pad';
+  const box=outputFrame(value,width,height),pad=value.layout==='pad';
   const drag=useRef<{u:number;v:number;x:number;y:number}|null>(null);
   const ratio=pad?(value.outputWidth||1)/(value.outputHeight||1):width/height;
   const paper=pad&&value.background&&value.background!=='transparent'?value.background:value.format==='jpeg'?(value.matte||'#ffffff'):undefined;
@@ -40,7 +40,7 @@ export function PositionOutput({value,change,image,width,height}:{value:ExportSe
 type ProofSample={x:number;y:number;width:number;height:number;before:string;after:string};
 export function QualityProof({id,revision,options,width,height,point,select}:{id:string;revision:number;options:ExportSettings;width:number;height:number;point:NormalizedPoint;select:(p:NormalizedPoint)=>void}){
   const [view,setView]=useState<{ticket:string;key:string;image:string;width:number;height:number}>(),[sample,setSample]=useState<ProofSample>(),[error,setError]=useState('');
-  const key=JSON.stringify(options),box=frame(options,width,height);
+  const key=JSON.stringify(options),box=outputFrame(options,width,height);
   const px=unit(options.layout==='crop'?(point.x-box.x)/box.w:point.x*box.w+box.x);
   const py=unit(options.layout==='crop'?(point.y-box.y)/box.h:point.y*box.h+box.y);
   useEffect(()=>{

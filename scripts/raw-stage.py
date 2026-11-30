@@ -1,4 +1,4 @@
-"""Prepare and compile only the project-local Windows x64 camera RAW worker."""
+"""Verify and stage the upstream Windows x64 RAW runtime for the source build."""
 import hashlib
 import argparse
 import os
@@ -56,12 +56,6 @@ def main():
     shutil.copyfile(ARCHIVE,STAGE/NAME)
     notice=ROOT/'docs/imaging-raw-license.md'
     shutil.copyfile(notice,STAGE/'NOTICE.md')
-    fixes=ROOT/'native'
-    net=Path(os.environ.get('WINDIR','C:/Windows'))/'Microsoft.NET/Framework64/v4.0.30319'
-    compiler=net/'csc.exe'
-    subprocess.run([str(compiler),'/nologo','/optimize+','/platform:x64','/target:exe','/define:CAMERA_RAW_WORKER',
-                    '/out:'+str(STAGE/'CameraRawWorker.exe'),'/r:'+str(net/'System.Web.Extensions.dll'),
-                    str(fixes/'Imaging.RawWorker.cs'),str(fixes/'Imaging.RawModes.cs')],check=True)
     print('RAW runtime',STAGE)
 
 

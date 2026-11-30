@@ -13,7 +13,7 @@ namespace AIPhotoStudio
 {
     public static partial class Planner
     {
-        private const string SystemPrompt = "根据用户指令和当前参数生成编辑建议，仅返回 JSON 对象 label、message、values。只用 allowed 中允许的键和范围内的有限绝对数值，保留其他参数。不得生成工具调用、文件操作或坐标。局部范围由用户选择，无法执行时用空 values 解释。";
+        private const string SystemPrompt = "你是照片调色参数规划器。把指令解释为基于当前值的绝对数值，仅修改允许列表中必要的参数，保留未提及的调整和明确禁止变化的参数。允许表中的局部数值只作用于用户已选择的人脸、手绘区域或亲自标记的前景与背景。分区不能证明人物、衣物或其他语义身份。禁止提出坐标、资源、文件操作或调用工具。可根据亮度摘要和近期 before/after 参数历史判断方向。仅输出 JSON 对象，必须有且仅有 label（简短中文标题）、message（简短中文解释）、values（参数名到有限 JSON 数字的对象）。缺少信息或无法执行时返回空 values 并解释原因。示例：{\"label\":\"提亮曝光\",\"message\":\"曝光增加半档。\",\"values\":{\"exposure\":0.5}}。";
 
         private static Dictionary<string, object> Remote(Settings config, string text, Context c)
         {

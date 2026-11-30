@@ -35,7 +35,7 @@ for (const [relative, item] of Object.entries(lock.packages)) {
 }
 const {restoreBodyAssets}=await import('./body-assets.mjs');
 const allowNetwork=process.argv.includes('--fetch');
-await restoreBodyAssets({root,allowNetwork});
+await restoreBodyAssets({root,allowNetwork,models:process.argv.includes('--models')});
 const {execFileSync}=await import('node:child_process');
 const python=process.env.AIPHOTO_BUILD_PYTHON || 'python';
 for (const name of ['prepare-webview.py','raw-stage.py']) {

@@ -7,6 +7,7 @@ import {Evidence,EyeManual,GridExposure,Mark,ReviewFace,ReviewRow,ReviewRows,Ver
 import {EyeReview,EyeSelection} from './set-review-eye';
 import {EyeQueue,SeriesAnchor} from './set-review-queue';
 import {ComparisonPicker} from './set-review-pair';
+import {FamilyPick} from './family-pick';
 
 export function useGridReview(photos:Photo[],first:number,end:number,enabled:boolean,epoch:number){
   const [marks,setMarks]=useState<Record<string,Mark>>({});
@@ -170,12 +171,12 @@ export function SetReviewDialog({photos,selected,close,saved,initialScope='all'}
     }).catch(err=>setError(messageOf(err)));
     await writes.current;
   }
-  async function analyze(){
+  async function analyze(batch=photos){
     if(progress||!ready)return;
     const request=++run.current;setError('');let skipped=0,firstProblem='';
-    for(let i=0;i<photos.length;i++){
+    for(let i=0;i<batch.length;i++){
       if(request!==run.current)return;
-      const p=photos[i];setProgress('分析 '+(i+1)+' / '+photos.length+' · '+p.name);
+      const p=batch[i];setProgress('分析 '+(i+1)+' / '+batch.length+' · '+p.name);
       try{
         const evidence=await inspect(p);
         if(request!==run.current)return;
@@ -232,9 +233,12 @@ export function SetReviewDialog({photos,selected,close,saved,initialScope='all'}
         <button className="secondary small" disabled={index+1>=pool.length} onClick={()=>setPosition(index+1)}>下一张</button>
         {active&&(<>{(['keep','reject','none'] as Mark[]).map((mark,i)=><button key={mark} disabled={!ready} className={'secondary small '+(activeRow?.mark===mark?'selected':'')}
           onClick={()=>void setField(active.id,'mark',mark)}>{['保留 P','淘汰 X','清标 U'][i]}</button>)}
-          {photos.length>1&&<button className="secondary small" onClick={()=>setChoosePair(v=>!v)}>比较不同构图</button>}</>)}</div>
+          {photos.length>1&&<button className="secondary small" onClick={()=>setChoosePair(v=>!v)}>比较不同构图</button>}
+          {photos.length>=3&&<button className="secondary small" onClick={()=>setChoosePair(true)}>挑选家庭连拍</button>}</>)}</div>
       {active&&choosePair&&<ComparisonPicker key={active.id} anchor={active} photos={photos} groups={groups} initial={scope==='pair'?pair:[]} close={()=>setChoosePair(false)}
         compare={ids=>{setPair(ids);setColumns(Math.min(4,ids.length));setScope('pair');setPosition(0);setChoosePair(false);}}/>}
+      {(scope==='pair'||scope.startsWith('group:'))&&<FamilyPick photos={pool} rows={rows} level={level} busy={!!progress||!ready}
+        analyze={()=>void analyze(pool)} focus={id=>setPosition(pool.findIndex(p=>p.id===id))} picture={p=><ReviewPicture photo={p}/>}/>}
       {activeEvidence?.quality&&activeEvidence.medianLuma!==-1&&<small className="dialog-note">
         原片亮端 {((activeEvidence.brightFraction||0)*100).toFixed(1)}% · 暗端 {((activeEvidence.darkFraction||0)*100).toFixed(1)}% · 亮度中位数 {activeEvidence.medianLuma}/255
       </small>}

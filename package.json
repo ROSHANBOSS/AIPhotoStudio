@@ -1,6 +1,6 @@
 {
   "name": "aiphoto-studio",
-  "version": "0.5.0",
+  "version": "0.5.1-dev.5",
   "private": true,
   "description": "AIPhotoStudio Windows desktop photo editor",
   "type": "module",
@@ -11,6 +11,7 @@
   "scripts": {
     "bootstrap": "node scripts/bootstrap.mjs",
     "build": "node scripts/build.mjs",
+    "portable": "node scripts/portable.mjs",
     "test": "node scripts/public-tests.mjs"
   },
   "dependencies": {

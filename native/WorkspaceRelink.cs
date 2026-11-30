@@ -85,10 +85,10 @@ namespace AIPhotoStudio
                 List<OriginalRecord> records;
                 lock (gate)
                 {
-                    var owners = db.Rows("SELECT id,path,identity FROM photos");
+                    var owners = db.Rows("SELECT id,path,identity FROM photos p WHERE "+PrimaryOriginal);
                     plan.Paths = owners.ToLookup(r=>(string)r[1], r=>(string)r[0], StringComparer.OrdinalIgnoreCase);
                     plan.Identities = owners.Where(r=>r[2]!=null).ToLookup(r=>(string)r[2], r=>(string)r[0]);
-                    records = db.Rows(SourceColumns + "WHERE " + VisiblePhotos + " ORDER BY p.rowid").Select(SourceFrom).ToList();
+                    records = db.Rows(SourceColumns + "WHERE " + PrimaryOriginal+" AND "+NeededOriginal+" ORDER BY p.rowid").Select(SourceFrom).ToList();
                 }
                 foreach (var record in records)
                 {
@@ -370,18 +370,25 @@ namespace AIPhotoStudio
                             cancel.ThrowIfCancellationRequested();
                             var row=plan.Rows[choices[i].Row];
                             var original=row.Original;
-                            var live=SourceRecord(original.Id);
+                            var available=db.Rows(SourceColumns+"WHERE p.id=? AND "+NeededOriginal,original.Id);
+                            if(available.Count!=1)throw new InvalidOperationException("原片路径、修订或可用状态已改变，请重新扫描。");
+                            var live=SourceFrom(available[0]);
                             var file=files[i];
                             var state=OriginalAvailability(live,cancel);
                             if (live.Path!=original.Path || live.Identity!=original.Identity || live.Hash!=original.Hash ||
                                 live.Revision!=original.Revision || state!=row.Observed)
                                 throw new InvalidOperationException("原片路径、修订或可用状态已改变，请重新扫描。");
                             string key=file.Path.ToUpperInvariant();
-                            if (db.Scalar("SELECT 1 FROM photos WHERE id<>? AND (path_key=? OR identity=?) LIMIT 1",live.Id,key,file.Identity)!=null)
+                            if (db.Scalar("SELECT 1 FROM photos p WHERE id<>? AND "+PrimaryOriginal+" AND (path_key=? OR identity=?) LIMIT 1",live.Id,key,file.Identity)!=null)
                                 throw new InvalidOperationException("候选文件已属于另一条图库记录，请重新扫描。");
                             string metadata=original.Hash==null ? json.Serialize(file.Info) : live.Metadata;
                             db.Run("UPDATE photos SET path=?,path_key=?,identity=?,metadata=? WHERE id=?",file.Path,key,file.Identity,metadata,live.Id);
                             SaveSource(live.Id,handles[i],file.Hash);
+                            db.Run("DELETE FROM managed_originals WHERE photo_id=?",live.Id);
+                            foreach(var v in db.Rows("SELECT photo_id FROM photo_versions WHERE original_id=? AND photo_id<>?",live.Id,live.Id)){
+                                db.Run("UPDATE photos SET path=?,path_key=?,metadata=? WHERE id=?",file.Path,key,metadata,v[0]);
+                                SaveSource((string)v[0],handles[i],file.Hash);
+                            }
                         }
                         db.Run("INSERT INTO relink_receipts(token,choices,changed) VALUES(?,?,?)",token,fingerprint,choices.Length);
                         return choices.Length;

@@ -1,30 +1,29 @@
 # AI Photo Studio
 
-[简体中文](README.md) · [Edit your first picture](docs/quick-start.en.md) · [Roadmap (items 41–65)](docs/roadmap.en.md) · [Build on Windows](docs/build.md)
+[简体中文](README.md) · [Edit your first picture](docs/quick-start.en.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/roadmap.en.md)
 
-AI Photo Studio is a Windows photo editor for people who occasionally edit a portrait, a group picture or an everyday photo. **Version 0.5.0 is a work in progress.** Basic import, editing and export work. Some features are incomplete and bugs are possible. Most editing is manual. The offline AI assistant understands a limited set of instructions and proposes changes to the same controls you use by hand. You review a proposal before it becomes an edit.
+AI Photo Studio is a Windows photo editor. Brighten one face in a group, frame the same original for an avatar and a cover, or mark up a screenshot before sharing it. Tone, crop and export tools work offline. The assistant understands a limited set of English and Chinese requests and shows the proposed changes for you to approve.
 
-![English editing workspace with the synthetic landscape in the center and exposure controls on the right](docs/images/overview-en.png)
+**[Download the Windows x64 portable preview 0.5.1-dev.5](https://github.com/ROSHANBOSS/AIPhotoStudio/releases/download/v0.5.1-dev.5/AIPhotoStudio-0.5.1-dev.5-windows-x64-portable.zip)**. Right-click the ZIP, select **Extract All**, then open **AIPhotoStudio.exe**. To try it, choose **Open sample**, raise Exposure to +0.45 EV and use **Export photo** to save a JPEG. [Release notes and SHA-256](https://github.com/ROSHANBOSS/AIPhotoStudio/releases/tag/v0.5.1-dev.5) · [Startup and optional portrait models](docs/portable.md#english) · [Previous 0.5.0 release](https://github.com/ROSHANBOSS/AIPhotoStudio/releases/tag/v0.5.0)
 
-**Windows users can run the portable app.** Under Releases → Assets, download **AIPhotoStudio-0.5.0-windows-x64-portable.zip**, select **Extract All**, then open **AIPhotoStudio.exe**. The green **Code → Download ZIP** button downloads source code that needs to be built. [Download the portable app](https://github.com/ROSHANBOSS/AIPhotoStudio/releases/download/v0.5.0/AIPhotoStudio-0.5.0-windows-x64-portable.zip) · [Startup and optional portrait features](docs/portable.md)
+**Upgrading from 0.5.0? Back up the library in the old app and copy your original photos separately.** The preview upgrades the library format when it first opens an old library. To try both versions side by side, give the preview a separate copy. Saved crop, brush and redaction drafts can be resumed from the library. [Upgrade and restore instructions](docs/portable.md#keep-your-drafts-when-upgrading)
 
-## Try it
+![English editor showing the synthetic lake landscape with presets on the left and exposure controls on the right](docs/images/overview-en.png)
 
-Already have a library? Back up your drafts and edit history before upgrading, and keep a separate copy of your original photos. [Upgrade, back up and restore](docs/portable.md#keep-your-drafts-when-upgrading)
+## Things to try
 
-Build the source on Windows x64 using the [build instructions](docs/build.md), then open `build/development/AIPhotoStudio.exe`. Choose English or Simplified Chinese on the first launch. You can change the language in Settings. Users of the portable ZIP can skip the build.
+| Task | Where to start |
+| --- | --- |
+| Annotate a screenshot or cover contact details | Paste the screenshot into the library. Add text, arrows or boxes under Adjustments. Privacy redaction can use Windows OCR to suggest phone numbers and email addresses. Zoom in and cover small print it misses. |
+| Make an avatar and a cover from the same original | Keep two independent edits in **Photo versions** and save this photo’s framing for each export preset. You can also select 2–4 library photos to make a collage. |
+| Pick up yesterday’s edit | Open **Library → Unfinished drafts** to resume a crop, brush stroke or redaction. New drafts can keep the zoom and canvas position. Set up scheduled recovery points in **Library and storage**. |
+| Brighten just one profile in a group | With the optional models installed, open **Portrait**, detect faces, then select **Look for missed profiles**. Check and adjust the suggested area before accepting it. Local light and color work within that area. Shaping individual features requires full face landmarks. You can also paint a mask by hand. |
+| Inspect tone and fine detail | Switch the histogram between luminance and RGB. Drag a slider to preview the change, then release for the detailed image. Use 1:1 view to compare the same detail before and after. |
 
-Choose **Open sample**. In **Edit**, increase Exposure from 0 to +0.45 EV and use **Export photo** to save a new JPEG. The original stays intact. [Step-by-step guide](docs/quick-start.en.md)
+RAW support depends on camera model and encoding. Large files can take seconds to open. HEIC requires a compatible Windows decoder. The current color workflow displays and exports SDR. First-time user timings and performance on a physical low-memory laptop remain untested. [Measurements and limitations](CHANGELOG.md)
 
-## What to expect
+## Feedback, source and terms
 
-- **Manual editing.** Adjust tone, color and framing, paint a mask for a local change, or use history to undo an adjustment.
-- **Portraits.** Pick the detected person in a group before applying a change. Check the selection yourself if a face is small, poorly lit or partially hidden. Optional models are obtained separately using the portable guide.
-- **AI assistance.** Try “Set exposure to 0.7”. Review the suggested value and apply it if you like it. Cloud providers are optional.
-- **Camera RAW.** The original local 0.5.0 acceptance run imported and edited 18 camera files. Support is specific to camera model and encoding. Large files can take several seconds to open.
+For a bug report, include the app and Windows versions, image format and steps to reproduce. Preview a feedback summary from the status bar and use the synthetic sample when reporting publicly. [Privacy and feedback](docs/privacy.md) · [Build from source](docs/build.md)
 
-## Feedback and terms
-
-Include the app version, Windows version, image format, exact steps and the result you expected. When Issues are enabled, reproduce the problem with synthetic content and submit those details. Keep personal photos, full paths, catalogs and API keys private. [Privacy and feedback](docs/privacy.md) · [Changes and limitations](CHANGELOG.md)
-
-First-party material is available under PolyForm Noncommercial 1.0.0. Personal noncommercial editing is free. For commercial use outside the license, obtain prior written permission from the maintainer. Third-party terms remain in effect. [Licensing scope](LICENSE) · [Commercial inquiries](LICENSING.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+First-party material uses the PolyForm Noncommercial License 1.0.0. Personal noncommercial editing is free. For commercial use outside the license, obtain prior written permission from the maintainer. Third-party components retain their own terms. [License](LICENSE) · [Commercial inquiries](LICENSING.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)

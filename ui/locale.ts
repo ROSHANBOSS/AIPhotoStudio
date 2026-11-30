@@ -3,12 +3,16 @@ import * as common from './i18n-common';
 import * as library from './i18n-library';
 import * as editing from './i18n-editing';
 import * as native from './i18n-native';
+import * as roadLibrary from './i18n-road-library';
+import {strings as libraryRecovery} from './i18n-library-recovery';
+import * as roadExport from './i18n-road-export';
+import * as roadWorkspace from './i18n-road-workspace';
 
 export type Language='zh-CN'|'en';
 export type LanguagePreference={language:Language|null;askOnStartup:boolean};
 let current:Language='zh-CN';
-const dictionaries=[native,library,editing,common];
-const messages:Record<string,string>=Object.assign(Object.create(null),...dictionaries.map(d=>d.strings));
+const dictionaries=[native,library,editing,common,roadLibrary,roadExport,roadWorkspace];
+const messages:Record<string,string>=Object.assign(Object.create(null),libraryRecovery,...dictionaries.map(d=>d.strings));
 const rules=dictionaries.flatMap(d=>d.patterns);
 const cache=new Map<string,string>();
 const chinese=/[\u3400-\u9fff]/;

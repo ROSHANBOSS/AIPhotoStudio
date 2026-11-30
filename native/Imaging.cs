@@ -58,7 +58,7 @@ namespace AIPhotoStudio
                 }
                 var input = ImagingInput.Read(stream, kind);
                 var f = input.Frame;
-                return new Dictionary<string, object>
+                var details=new Dictionary<string, object>
                 {
                     {"width", input.Orientation >= 5 ? f.PixelHeight : f.PixelWidth}, {"height", input.Orientation >= 5 ? f.PixelWidth : f.PixelHeight},
                     {"storedWidth", f.PixelWidth}, {"storedHeight", f.PixelHeight}, {"orientation", input.Orientation},
@@ -66,6 +66,8 @@ namespace AIPhotoStudio
                     {"hasColorProfile", input.Profile != null}, {"colorSpace", input.Profile == null ? "sRGB (assumed for untagged integer RGB)" : "ICC → sRGB"},
                     {"cameraManufacturer", input.Make}, {"cameraModel", input.Model}, {"dateTaken", input.Date}, {"fileBytes", stream.Length}
                 };
+                if(kind=="HEIC")HeifDisplayInfo.Describe(stream,details);
+                return details;
             }
         }
 
@@ -210,9 +212,11 @@ namespace AIPhotoStudio
             if(masks!=null)LocalEdits.ValidateSource(masks,path);
             BodyAssets.ValidateFile(path, values);
             PortraitAssets.ValidateFile(path,values,spotDraft!=null);
-            if(!framing)return result;
-            if(frame==null)frame=FrameGeometry.Resolve(result.PixelWidth,result.PixelHeight,values);
-            return frame.Apply(result,maxEdge,cancel);
+            if(framing){
+                if(frame==null)frame=FrameGeometry.Resolve(result.PixelWidth,result.PixelHeight,values);
+                result=frame.Apply(result,maxEdge,cancel);
+            }
+            return masks!=null&&masks.HasAnnotations?PhotoAnnotations.Draw(result,masks.annotations,cancel):result;
         }
 
         internal static BitmapSource PortraitSearchImage(string path,IDictionary<string,double> values,CancellationToken cancel)
@@ -300,8 +304,8 @@ namespace AIPhotoStudio
             int band = Math.Min(h, Math.Max(4, Math.Min(80, 2097152 / stride)));
             var detail = new ImagingDetail(recipe, Math.Max(w, h), key.SourceEdge);
             int halo = detail.Radius;
-            var tile = new ushort[(band + 2 * halo) * w * 4];
             var input = new ushort[(band + 2 * halo) * w * 4];
+            var tile = halo==0 ? input : new ushort[input.Length];
             var filtered = halo != 0 ? new ushort[band * w * 4] : null;
             var output = new WriteableBitmap(w, h, Dpi(reader.Pixels.DpiX), Dpi(reader.Pixels.DpiY), PixelFormats.Rgba64, null);
             WriteableBitmap cache = null;
@@ -309,6 +313,7 @@ namespace AIPhotoStudio
             if (key.Surface == null && key.MaxEdge > 0 && (long)stride * h <= MaxCacheItemBytes)
                 cache = neutral ? output : new WriteableBitmap(w, h, output.DpiX, output.DpiY, PixelFormats.Rgba64, null);
             var parallel = new ParallelOptions { CancellationToken = cancel, MaxDegreeOfParallelism = Math.Min(6, Environment.ProcessorCount) };
+            Action<ushort[],int,int> cpuApply=null;
             int previousStart = 0, previousEnd = 0;
             using (var gpu = GpuColorPass.TryCreate(recipe, (long)w * h, input.Length, key.MaxEdge > 0))
             for (int y = 0; y < h; y += band)
@@ -324,10 +329,11 @@ namespace AIPhotoStudio
                     if(boxes!=null)LocalEdits.FillRedactions(input,new Int32Rect(0,firstNew,w,fresh),boxes);
                     if (recipe.HasColor && (gpu == null || !gpu.TryApply(input, w * fresh)))
                     {
-                        if (w * fresh < 10000) recipe.Apply(input, 0, w * fresh * 4);
-                        else Parallel.For(0, fresh, parallel, row => recipe.Apply(input, row * w * 4, (row + 1) * w * 4));
+                        if(cpuApply==null)cpuApply=recipe.CpuColorPass(w*h);
+                        if (w * fresh < 10000) cpuApply(input, 0, w * fresh * 4);
+                        else Parallel.For(0, fresh, parallel, row => cpuApply(input, row * w * 4, (row + 1) * w * 4));
                     }
-                    Buffer.BlockCopy(input, 0, tile, overlap * stride, fresh * stride);
+                    if(halo!=0)Buffer.BlockCopy(input, 0, tile, overlap * stride, fresh * stride);
                 }
                 var rect = new Int32Rect(0, y, w, count);
                 if (halo != 0)
@@ -356,7 +362,7 @@ namespace AIPhotoStudio
             return Oriented(output, key.Orientation);
         }
 
-        private static BitmapSource Oriented(BitmapSource source, int orientation)
+        internal static BitmapSource Oriented(BitmapSource source, int orientation)
         {
             if (orientation == 1) return source;
             Matrix matrix;
@@ -424,7 +430,7 @@ namespace AIPhotoStudio
 
         internal static ExportMeasure WriteOutput(string path,string target,Func<BitmapSource> render,CancellationToken cancel,int longEdge,int quality,
             DeliveryMark watermark,string colorSpace,Action<string,FileStream> staging,Action<FileStream> prepared,
-            int maxBytes=0,int minEdge=0,string matte=null,int measuredBytes=0)
+            int maxBytes=0,int minEdge=0,string matte=null,int measuredBytes=0,Func<string,FileAccess,FileStream> openStage=null)
         {
             cancel.ThrowIfCancellationRequested();
             if(longEdge<0 || longEdge>65535 || quality<1 || quality>100)throw new ArgumentOutOfRangeException("导出尺寸或 JPEG 质量超出范围。");
@@ -457,7 +463,8 @@ namespace AIPhotoStudio
             bool owned = false;
             try
             {
-                using (var file = new FileStream(temporary, FileMode.CreateNew, prepared==null?FileAccess.Write:FileAccess.ReadWrite, FileShare.None))
+                var access=prepared==null?FileAccess.Write:FileAccess.ReadWrite;
+                using (var file = openStage==null?new FileStream(temporary,FileMode.CreateNew,access,FileShare.None):openStage(temporary,access))
                 {
                     owned = true;
                     if(staging!=null)staging(temporary,file);
@@ -475,7 +482,12 @@ namespace AIPhotoStudio
                 owned = false;
                 return details;
             }
-            finally { if (owned) File.Delete(temporary); }
+            finally {
+                if(owned){
+                    // A volume can disappear during the write. Preserve the write error if cleanup also fails.
+                    try{File.Delete(temporary);}catch(IOException){}catch(UnauthorizedAccessException){}
+                }
+            }
         }
 
         public static int[][] Histogram(BitmapSource image)

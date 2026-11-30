@@ -42,7 +42,7 @@ namespace AIPhotoStudio
             else set.SetStrokes(MaskSlot(args),args["strokes"]);
             bool interactive=InteractivePreview(args);
             string id=TextOf(args,"id");
-            var response=await RenderPreview(work.PathFor(id),values,PreviewEdge(args,interactive),interactive,set,id,false,clipping:ClippingDisplay.Flags(args)).ConfigureAwait(false);
+            var response=await RenderPreview(work.PathFor(id),values,PreviewEdge(args,interactive),interactive,set,id,false,clipping:ClippingDisplay.Flags(args),includeRgb:!interactive||!Object.Equals(args.ContainsKey("lumaOnly")?args["lumaOnly"]:null,true)).ConfigureAwait(false);
             work.VerifyPreviewRevision(id,Convert.ToInt64(args["revision"]));
             return response;
         }

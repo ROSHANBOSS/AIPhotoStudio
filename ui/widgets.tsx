@@ -4,6 +4,7 @@ import {ControlVisit,useVisitPanel} from './adjusted';
 import {Icon, IconName} from './icons';
 import {AdvancedProps, CurveEditor, GradingEditor, HslEditor} from './advanced';
 import {parameterSearch} from './parameter-search';
+import {language} from './locale';
 
 export function IconButton({icon, label, onClick, disabled, active, className = '', size = 16}: {
   icon: IconName; label: string; onClick: () => void; disabled?: boolean; active?: boolean; className?: string; size?: number;
@@ -38,20 +39,33 @@ export function Modal({title, children, close, className = ''}: {title: string; 
     </div>
   </div>;
 }
-export function Histogram({frame, empty}: {frame: Preview | null; empty: boolean}) {
+export function Histogram({frame, empty, mode, setMode}: {
+  frame: Preview | null; empty: boolean; mode: 'luma'|'rgb'; setMode: (mode: 'luma'|'rgb')=>void;
+}) {
   const [open, setOpen] = useState(true);
-  const bins = frame?.histogram;
-  const valid = Array.isArray(bins) && bins.length > 1 && bins.every((n: number) => Number.isFinite(n) && n >= 0);
-  const maximum = valid ? Math.max(1, ...bins) : 1;
-  const outline = valid ? bins.map((v: number, i: number) => (i === 0 ? 'M' : 'L') + (i * 255 / (bins.length - 1)).toFixed(2) + ' ' + (50 - v / maximum * 47).toFixed(1)).join(' ') : '';
+  const lines = useMemo(()=>{
+    if (!open || empty || !frame) return [];
+    const channels = mode==='rgb' ? frame.rgbHistogram : [frame.histogram];
+    if (!channels || channels.length!==(mode==='rgb'?3:1) || !channels.every(bins=>
+      Array.isArray(bins) && bins.length===256 && bins.every(n=>Number.isFinite(n) && n>=0))) return [];
+    const maximum = Math.max(1,...channels.map(bins=>Math.max(...bins)));
+    return channels.map(bins=>bins.map((count,i)=>(i===0?'M':'L')+i+' '+(50-count/maximum*47).toFixed(1)).join(' '));
+  },[frame,empty,mode,open]);
   return <section className={'hist-section' + (open ? '' : ' closed')}>
-    <button className="section-trigger" aria-expanded={open} onClick={() => setOpen(!open)}><span>直方图</span><span className="section-detail">亮度 <Icon name="chevron" className={open ? '' : 'folded'} size={14}/></span></button>
+    <div className="hist-header">
+      <button className="section-trigger" aria-expanded={open} onClick={() => setOpen(!open)}>直方图<Icon name="chevron" className={open ? '' : 'folded'} size={13}/></button>
+      <select aria-label="直方图显示模式" value={mode} onChange={e=>setMode(e.target.value==='rgb'?'rgb':'luma')}>
+        <option value="luma">亮度</option><option value="rgb">RGB 彩色</option>
+      </select>
+    </div>
     {open && <div className="hist-chart">
-      <svg viewBox="0 0 256 52" role="img" aria-label={valid ? '当前预览的亮度分布，横轴从阴影到高光' : '暂无直方图'} preserveAspectRatio="none">
+      <svg viewBox="0 0 256 52" role="img" aria-label={!lines.length?'暂无直方图':mode==='rgb'?'当前预览的红绿蓝通道分布，横轴从弱到强':'当前预览的亮度分布，横轴从阴影到高光'} preserveAspectRatio="none">
         <path className="grid-line" d="M1 1v50 M64 1v50 M128 1v50 M192 1v50 M255 1v50 M1 26h254 M1 50h254"/>
-        {valid && <><path className="hist-fill" d={outline + ' L255 50 L0 50Z'}/><path className="hist-outline" d={outline}/></>}
+        {lines.map((line,i)=><g key={i} className={mode==='rgb'?['hist-red','hist-green','hist-blue'][i]:undefined}>
+          <path className="hist-fill" d={line+' L255 50 L0 50Z'}/><path className="hist-outline" d={line}/>
+        </g>)}
       </svg>
-      {!valid && <span className="hist-empty">{empty ? '导入后显示' : '正在计算…'}</span>}
+      {!lines.length && <span className="hist-empty">{empty?'导入后显示':frame&&mode==='rgb'?'此预览没有 RGB 数据':'正在计算…'}</span>}
     </div>}
   </section>;
 }
@@ -64,14 +78,19 @@ function groupIcon(label: string): IconName {
   if (/细节|detail/i.test(label)) return 'detail';
   return 'sliders';
 }
-function SliderRow({control, value, committed, locked, disabled, version, draft, finish, cancel, more}: {
+type RowActions={draft:(c:Control,v:number)=>void;commit:(c:Control,v:number)=>void;cancel:()=>void;more:(c:Control)=>void};
+const SliderRow=React.memo(function SliderRow({control, value, committed, locked, disabled, version, actions}: {
   control: Control; value: number; committed: number; locked: boolean; disabled: boolean; version:string;
-  draft: (v: number) => void; finish: (v: number) => void; cancel: () => void; more: () => void;
+  actions:React.MutableRefObject<RowActions>;languageKey:string;
 }) {
+  const draft=(v:number)=>actions.current.draft(control,v),finish=(v:number)=>actions.current.commit(control,v);
+  const cancel=()=>actions.current.cancel(),more=()=>actions.current.more(control);
   const numberInput=useRef<HTMLInputElement>(null);
   const editingNumber=useRef<string|null>(null);
   const active = useRef<string|null>(null);
   const pointer=useRef<number|null>(null);
+  const releaseFallback=useRef<(()=>void)|null>(null);
+  useEffect(()=>()=>releaseFallback.current?.(),[version]);
   const id = useId();
   const formatted=displayValue(value,control);
   useLayoutEffect(()=>{
@@ -94,6 +113,38 @@ function SliderRow({control, value, committed, locked, disabled, version, draft,
     const n = quantize(Number(raw), control);
     if (n !== committed) finish(n); else cancel();
   };
+  function beginPointer(e:React.PointerEvent<HTMLInputElement>){
+    if(e.button!==0||!e.isPrimary)return;
+    releaseFallback.current?.();
+    const input=e.currentTarget,id=e.pointerId;
+    pointer.current=id;active.current=version;
+    let trackingOutsideThumb=false;
+    const resume=(event:PointerEvent)=>{if(event.pointerId===id)trackingOutsideThumb=true;};
+    // A WebView range can release its native thumb capture while the primary
+    // button is still held. Continue against the same track until the real up.
+    const follow=(event:PointerEvent)=>{
+      if(!trackingOutsideThumb||event.pointerId!==id||input.disabled)return;
+      const box=input.getBoundingClientRect();
+      const thumb=parseFloat(getComputedStyle(input).getPropertyValue('--slider-thumb'))||9;
+      const fraction=Math.max(0,Math.min(1,(event.clientX-box.left-thumb/2)/Math.max(1,box.width-thumb)));
+      const next=quantize(control.min+fraction*(control.max-control.min),control);
+      if(Number(input.value)===next)return;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input,String(next));
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+    };
+    const move=(event:PointerEvent)=>{if(event.buttons&1)follow(event);};
+    const cleanup=()=>{
+      window.removeEventListener('pointerup',up,true);window.removeEventListener('pointercancel',stop,true);
+      window.removeEventListener('pointermove',move,true);input.removeEventListener('lostpointercapture',resume);
+      window.removeEventListener('blur',blur);releaseFallback.current=null;pointer.current=null;
+    };
+    const up=(event:PointerEvent)=>{if(event.pointerId===id){follow(event);cleanup();commitRange(input.value);}};
+    const blur=()=>{cleanup();if(active.current===version){active.current=null;cancel();}};
+    const stop=(event:PointerEvent)=>{if(event.pointerId===id)blur();};
+    window.addEventListener('pointerup',up,true);window.addEventListener('pointercancel',stop,true);
+    input.addEventListener('lostpointercapture',resume);window.addEventListener('pointermove',move,true);
+    window.addEventListener('blur',blur);releaseFallback.current=cleanup;
+  }
   if(control.key.endsWith('_backgroundOutput'))return <div className="slider-row" data-parameter={control.key}>
     <div className="slider-caption"><label htmlFor={id}>背景替换</label><button className="param-more" type="button" onClick={more}
       disabled={disabled} aria-label="背景替换选项"><Icon name={locked?'lock':'dots'} size={13}/></button></div>
@@ -117,21 +168,20 @@ function SliderRow({control, value, committed, locked, disabled, version, draft,
     </div>
     <input id={id} aria-label={control.label} type="range" min={control.min} max={control.max} step={control.step} value={value}
       disabled={disabled || locked} style={{'--pos': ratio + '%','--low': Math.min(ratio, middle) + '%','--high': Math.max(ratio, middle) + '%','--mid': middle + '%'} as React.CSSProperties}
-      onPointerDown={e => {pointer.current=e.pointerId; active.current=version; e.currentTarget.setPointerCapture(e.pointerId);}}
+      onPointerDown={beginPointer}
       onChange={e => {if(active.current!==null && active.current!==version)return; active.current=version; draft(Number(e.target.value));}}
       onKeyUp={e => { if (['ArrowLeft','ArrowRight','ArrowDown','ArrowUp','Home','End','PageDown','PageUp'].includes(e.key)) commitRange(e.currentTarget.value); }}
-      onPointerUp={e => {pointer.current=null; commitRange(e.currentTarget.value);}}
-      onPointerCancel={() => {const owner=active.current; pointer.current=null; active.current=null; if(owner===version)cancel();}}
-      onLostPointerCapture={e=>{if(pointer.current===e.pointerId){pointer.current=null; const owner=active.current; active.current=null; if(owner===version)cancel();}}}
       onBlur={e => {if(pointer.current===null)commitRange(e.currentTarget.value);}}/>
   </div>;
-}
+});
 export function ParameterPanel({controls, doc, previewValues, busy, compact, draft, commit, draftMany, commitMany, importLut, cancel, more, openFaceLight,visit}: {
   controls: Control[]; doc: PhotoDocument | null; previewValues?: Values; busy: boolean; compact?:boolean; visit?:ControlVisit;
   draft: (c: Control, v: number) => void; commit: (c: Control, v: number) => void; cancel: () => void; more: (c: Control) => void;
   draftMany: (patch:Values)=>void; commitMany:(patch:Values,label:string)=>void; importLut?:()=>void; openFaceLight?:()=>void;
 }) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const actions=useRef<RowActions>({draft,commit,cancel,more});
+  useLayoutEffect(()=>{actions.current={draft,commit,cancel,more};},[draft,commit,cancel,more]);
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const panel=useVisitPanel<HTMLDivElement>(visit);
@@ -144,7 +194,7 @@ export function ParameterPanel({controls, doc, previewValues, busy, compact, dra
   const version=doc?doc.photoId+'@'+doc.revision:'';
   const rows=(items:Control[])=>items.map(c=><SliderRow key={c.key} control={c}
     value={previewValues?.[c.key] ?? doc?.parameters[c.key] ?? c.initial} committed={doc?.parameters[c.key] ?? c.initial}
-    locked={doc?.locks.includes(c.key) || false} disabled={!doc || busy} version={version} draft={v=>draft(c,v)} finish={v=>commit(c,v)} cancel={cancel} more={()=>more(c)}/>);
+    locked={doc?.locks.includes(c.key) || false} disabled={!doc || busy} version={version} actions={actions} languageKey={language()}/>);
   if(compact)return <div ref={panel} className="parameter-panel compact">{rows(controls)}</div>;
   return <div ref={panel} className="parameter-panel">
     <div className="section-heading controls-heading"><h2>{controls.length>0&&controls.every(c=>c.group==='人体美型')?'手动微调':'手动调色'}</h2><IconButton label="搜索参数" icon="search" active={searching} onClick={() => {setSearching(v => !v); setQuery('');}}/></div>

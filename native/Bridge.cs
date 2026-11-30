@@ -20,7 +20,10 @@ namespace AIPhotoStudio
         private readonly string channelDirectory;
         private readonly SemaphoreSlim renderSlots = new SemaphoreSlim(2);
         private readonly CancellationTokenSource closing = new CancellationTokenSource();
-        private readonly HashSet<string> extensions = new HashSet<string>(".jpg .jpeg .png .tif .tiff .heic .heif .nef .nrw .cr2 .cr3 .crw .arw .sr2 .srf .raf .rw2 .orf .dng".Split(' '), StringComparer.OrdinalIgnoreCase);
+        internal static readonly HashSet<string> PhotoExtensions = new HashSet<string>(".jpg .jpeg .png .tif .tiff .heic .heif .nef .nrw .cr2 .cr3 .crw .arw .sr2 .srf .raf .rw2 .orf .dng".Split(' '), StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> extensions = PhotoExtensions;
+        private readonly Queue<string> explorerFiles=new Queue<string>();
+        internal void QueueExplorerFile(string file){if(file!=null)explorerFiles.Enqueue(file);}
         private readonly string samplePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Samples", "Stillwater.png");
 
         internal StudioBridge(IWin32Window owner, StudioWorkspace workspace, string root)
@@ -38,7 +41,7 @@ namespace AIPhotoStudio
             PortraitAssets.Configure(Path.Combine(channelDirectory,"Projects","Faces"));
             StartOriginalIndex(false);
         }
-        internal void Stop() { closing.Cancel();Imaging.SelectCameraDetail(null); }
+        internal void Stop() { closing.Cancel();if(ingest!=null){ingest.Dispose();ingest=null;}Imaging.SelectCameraDetail(null); }
         internal static JavaScriptSerializer Json() { return new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024, RecursionLimit = 64 }; }
         internal static string TextOf(Dictionary<string, object> a, string key)
         {
@@ -104,6 +107,7 @@ namespace AIPhotoStudio
             value["dataRoot"] = channelDirectory;
             value["peoplePreference"]=work.PeopleSetting(TextOf(value,"selectedId"));
             value["libraryTools"]=true;
+            value["explorerIntake"]=true;
             value["controls"] = Imaging.Controls;
             var document=value["document"] as IDictionary<string,object>;
             var parameters=document==null?null:document["parameters"] as IDictionary<string,double>;
@@ -129,9 +133,17 @@ namespace AIPhotoStudio
             {
                 case "init": var initial=Snapshot();initial["draftIndex"]=work.DraftIndex();initial["languagePreference"]=ApplyLanguagePreference(work.ReadLanguage());return initial;
                 case "setLanguagePreference": return SetLanguagePreference(args);
+                case "getPinnedTools": return work.PinnedTools(null);
+                case "setPinnedTools": return work.PinnedTools(TextOf(args,"tools"));
+                case "createVersion": case "renameVersion": return Snapshot(work.Dispatch(method,args));
                 case "draftRead": case "draftWrite": return work.EditDraft(id,TextOf(args,"kind"),TextOf(args,"content"),method=="draftWrite");
+                case "draftCloseResult": var window=owner as StudioWindow;if(window!=null)window.DraftCloseResult(TextOf(args,"ticket"),args.ContainsKey("allow")&&Equals(args["allow"],true));return true;
                 case "copySignature": case "copyDetail": return await CompareSource(args,method=="copyDetail");
-                case "libraryBackup": case "libraryRestore": case "libraryOpenRestored": case "libraryDisk":
+                case "libraryLocations": case "libraryChoose": case "libraryCreate": case "libraryOpenChoice": case "libraryOpenRestored": return await LocationAction(method,args);
+                case "libraryPreflight": return await Task.Run(()=>work.BackupOriginals(closing.Token));
+                case "pointStatus": case "pointConfigure": case "pointRun": case "pointTick": case "pointRestore": return await RecoveryAction(method,args);
+                case "pointOriginals": return await Task.Run(()=>work.LastPointOriginals());
+                case "libraryBackup": case "libraryRestore": case "libraryDisk":
                 case "libraryClearPreviews": case "libraryThumbnail": case "libraryPeople": return await LibraryAction(method,args);
                 case "captureWatch": case "captureStop": case "capturePoll": case "captureCameras": case "captureShutter":
                     return await CaptureAction(method,args);
@@ -143,6 +155,10 @@ namespace AIPhotoStudio
                 case "relinkScan": case "relinkCancel": case "relinkPick": case "relinkPreview": case "relinkApply": case "relinkPrepare":
                     return await RelinkAction(method, args);
                 case "sample": return await Import(new[] { samplePath });
+                case "explorerPending": return explorerFiles.Count==0?null:Path.GetFileName(explorerFiles.Peek());
+                case "explorerDismiss": if(explorerFiles.Count>0)explorerFiles.Dequeue();return true;
+                case "explorerAccept": if(explorerFiles.Count==0)return Snapshot();return await Import(new[]{explorerFiles.Dequeue()});
+                case "mediaBegin": case "mediaChunk": case "mediaFinish": case "mediaCancel": case "pasteImage": return await IngestAction(method,args);
                 case "importFiles":
                     using (var picker = new OpenFileDialog { Multiselect = true, CheckFileExists = true, Title = L("导入照片","Import photos"),
                         Filter = L("支持的照片|","Supported photos|") + String.Join(";", extensions.Select(e => "*" + e)) + L("|所有文件|*.*","|All files|*.*") })
@@ -152,6 +168,7 @@ namespace AIPhotoStudio
                         return picker.ShowDialog(owner) == DialogResult.OK ? await Import(Directory.EnumerateFiles(picker.SelectedPath).Where(p => extensions.Contains(Path.GetExtension(p)))) : Snapshot();
                 case "preview": return await Preview(args);
                 case "viewport": return await PreviewViewport(args);
+                case "versionOverview": return await VersionOverview(args);
                 case "inputGamut": return await CheckInputGamut(id);
                 case "cameraPoster": return await CameraPoster(args);
                 case "localData": return MaskData(args);
@@ -163,10 +180,13 @@ namespace AIPhotoStudio
                 case "maskRangePreview": return RangePreview(args);
                 case "maskPreview": return MaskPreview(args);
                 case "maskManage": return ManageMask(args);
+                case "maskCompositionPreview": return PreviewComposition(args);
                 case "localPreview": return await LocalPreview(args);
                 case "localSave": return SaveLocal(args);
                 case "importLut": return ImportLut(args);
                 case "analyzeFaces": return await AnalyzeFaces(args);
+                case "visionModelFiles": return MissingVisionFile(args);
+                case "privacyText": return await SuggestPrivacyText(args);
                 case "portraitInput": return await BodyInput(args,true);
                 case "portraitSave": return await PortraitSave(args);
                 case "personRegionInput": return await PersonRegionInput(args);
@@ -210,6 +230,14 @@ namespace AIPhotoStudio
                 case "shareProofSample": return await ShareProofSample(args);
                 case "releaseShareProof": return ReleaseProof(TextOf(args,"ticket"));
                 case "copyFinalImage": return await CopyFinalImage(args);
+                case "annotationData": case "annotationPreview": case "saveAnnotations": return await AnnotationAction(method,args);
+                case "savePhotoFraming": Selected(args);return work.SavePhotoFraming(args);
+                case "exportDefaults": Selected(args);return work.ExportDefaults(id);
+                case "shareProfiles": return work.ShareProfiles(id);
+                case "collagePreview": case "collageExport": return await CollageAction(method,args);
+                case "saveShareProfile": return work.SaveShareProfile(args);
+                case "removeShareProfile": return work.RemoveShareProfile(args);
+                case "exportShareProfiles": return await ExportShareProfiles(args);
                 case "lastSingleExport": case "openLastSingleExport": return await ReadLastExport(args,method=="openLastSingleExport");
                 case "cancelJpegPlan": return CancelJpegPlan(TextOf(args,"ticket"));
                 case "export": work.EnsureNoPrivacyDrafts(new[]{id});return await ExportOne(id,ExportSettings.Read(args),args.ContainsKey("revision")?(long?)Convert.ToInt64(args["revision"]):null);
@@ -294,7 +322,7 @@ namespace AIPhotoStudio
             if(!original&&frameView=="source")values=FrameGeometry.SourceValues(values);
             int edge = PreviewEdge(args, interactive);
             var response = await RenderPreview(path, values, edge, interactive, null,
-                original ? null : id, edge <= 144 && (original || TextOf(args,"profile")=="presetSwatch"),clipping:original?0:ClippingDisplay.Flags(args)).ConfigureAwait(false);
+                original ? null : id, edge <= 144 && (original || TextOf(args,"profile")=="presetSwatch"),clipping:original?0:ClippingDisplay.Flags(args),includeRgb:!interactive||!Object.Equals(args.ContainsKey("lumaOnly")?args["lumaOnly"]:null,true)).ConfigureAwait(false);
             if (!original) work.VerifyPreviewRevision(id, Convert.ToInt64(args["revision"]));
             return response;
         }

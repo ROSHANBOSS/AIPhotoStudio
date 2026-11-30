@@ -11,7 +11,7 @@ export type Control = {
 export type Recipe = {name: string; values: Values};
 export type Project = {id: string; name: string; photoIds: string[]};
 export type BodyPerson = {index:number; box:{x:number;y:number;w:number;h:number}; available:string[]};
-export type PersonLink = {index:number;bodyIndex:number|null;faceIndex:number|null};
+export type PersonLink = {index:number;bodyIndex:number|null;faceIndex:number|null;maskSlot?:number|null;maskId?:string|null;manualBox?:BodyPerson['box']|null};
 export type Edit = {id: string; index?: number; label: string; when: string | number; source?: string; operation?:string; changed?: string[]};
 export type PhotoDocument = {
   photoId: string; revision: number; parameters: Values; locks: string[]; history: Edit[];
@@ -19,14 +19,14 @@ export type PhotoDocument = {
   undoableParams?:string[]; redoableParams?:string[];
 };
 export type Snapshot = {
-  libraryTools?:boolean; peoplePreference?:string|null;
+  libraryTools?:boolean; explorerIntake?:boolean; peoplePreference?:string|null;
   renderMode?:'cpu'|'auto';
   portraitLandmarks?:boolean; portraitPeople?:BodyPerson[]; portraitGeometry?:string; people?:PersonLink[];
   channel: string; version: string; dataRoot: string; catalog: Photo[]; selectedId: string | null;
   document: PhotoDocument | null; controls: Control[]; presets: Recipe[]; userPresets: Recipe[]; bodyPeople?: BodyPerson[];
   capabilities?: Record<string, unknown>; provider?: {mode?: string; name?: string; configured?: boolean}; projects?: Project[];
 };
-export type Preview = {image: string; histogram: number[]; width: number; height: number};
+export type Preview = {image: string; histogram: number[]; rgbHistogram?: number[][]; width: number; height: number};
 export type NormalizedPoint = {x:number; y:number};
 export type BrushStroke = {kind:'paint'|'erase'|'maskPaint'|'maskErase'|'protect'|'warp'|'heal'|'sampleRepair'|'redEye';points:NormalizedPoint[];radius:number;strength:number;edge?:string};
 export type FaceRect = {x:number;y:number;width:number;height:number};
@@ -35,7 +35,7 @@ export type Plan = {
   action?:'savePreset'|'adjust'; suggestedName?:string; scope?:string; origin?:'ai'|'reference'; groups?:string[][];
 };
 export type ExportMeasure = {width:number;height:number;quality:number;bytes:number;sample?:{width:number;height:number;before:string;after:string}};
-export type ExportResult = {count: number; paths: string[]; errors: unknown[];files?:ExportMeasure[];cancelled?:boolean;total?:number};
+export type ExportResult = {count: number; paths: string[]; errors: unknown[];files?:ExportMeasure[];cancelled?:boolean;total?:number;retryIds?:string[]};
 export type Args = Record<string, unknown>;
 type Reply = {requestId: string; ok: boolean; result?: unknown; error?: unknown;catalogSession?:string;catalogOrder?:number};
 type Host = {
@@ -148,8 +148,8 @@ export async function invoke<T>(method: string, args: Args = {}): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const cached=catalogs.get(host);
     const entry:Pending={method,session:cached?.session,base:method==='commit'?cached:undefined,resolve:(v:unknown)=>resolve(v as T),reject};
-    if (!['importFiles', 'importFolder', 'export', 'batchExport', 'providerSettings', 'importLut', 'exportRecipe', 'importRecipe', 'matchColor',
-      'relinkScan','relinkPick','relinkApply','relinkPrepare','libraryBackup','libraryRestore','setMatchApply','deliveryStart','deliveryResume','deliveryPickLogo'].includes(method)) {
+    if (!['importFiles', 'importFolder', 'export', 'batchExport', 'exportShareProfiles', 'providerSettings', 'importLut', 'exportRecipe', 'importRecipe', 'matchColor',
+      'relinkScan','relinkPick','relinkApply','relinkPrepare','libraryBackup','libraryRestore','libraryChoose','libraryCreate','libraryPreflight','mediaFinish','setMatchApply','deliveryStart','deliveryResume','deliveryPickLogo'].includes(method)) {
       entry.timer = window.setTimeout(() => {
         waiting.delete(id);
         reject(new Error('本机服务响应超时，请重试。'));
@@ -184,6 +184,7 @@ export function photoMetadata(photo:Photo):[string,string][] {
     ['拍摄时间',['dateTaken','capturedAt','captureTime','dateTimeOriginal']],['感光度',['iso','isoSpeed']],
     ['曝光时间',['exposureTime','shutterSpeed']],['光圈',['aperture','fNumber']],['焦距',['focalLength']],
     ['色彩配置',['iccProfileName','colorProfile','colorSpace']],['位深',['bitDepth','bitsPerSample']],
+    ['容器色彩标记',['containerColor']],['显示与导出',['displayRendering']],
     ['RAW 编码',['compressionMode']],['RAW 兼容性',['cameraValidation']],
   ];
   const result:[string,string][]=[];

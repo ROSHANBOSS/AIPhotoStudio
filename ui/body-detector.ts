@@ -20,7 +20,7 @@ type View = { name: string; region: Box; edge: number; layout: Layout; whole: bo
 const maskSide = 128, maxPeople = 16;
 
 let instance: Promise<Landmarker> | undefined;
-async function getDetector(): Promise<Landmarker> {
+export async function loadBodyModel(): Promise<Landmarker> {
   if (!instance) {
     instance = (async () => {
       const base = new URL('./BodyVision/', document.baseURI);
@@ -400,7 +400,7 @@ function hasImageDetail(image: Input): boolean {
 }
 
 export async function detectBody(image: Input, review?: (rows: Review[]) => void, fine=false): Promise<BodyResult> {
-  const detector=await getDetector();
+  const detector=await loadBodyModel();
   const width=image instanceof HTMLImageElement?image.naturalWidth:image.width;
   const height=image instanceof HTMLImageElement?image.naturalHeight:image.height;
   if(!width || !height) throw new Error('人体识别图像尺寸无效。');

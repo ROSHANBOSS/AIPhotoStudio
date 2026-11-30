@@ -88,12 +88,17 @@ namespace AIPhotoStudio
                                         var header=new JpegBitmapDecoder(jpeg,BitmapCreateOptions.DelayCreation,BitmapCacheOption.None).Frames[0];
                                         int w=header.PixelWidth,h=header.PixelHeight;
                                         double aspect=Convert.ToDouble(meta["storedWidth"])/Convert.ToDouble(meta["storedHeight"]);
-                                        if(w>0&&h>0&&(long)w*h<=80000000&&Math.Max(w,h)>=300&&Math.Abs((double)w/h/aspect-1)<.03)
+                                        int orientation=Convert.ToInt32(meta["orientation"]);
+                                        double jpegAspect=(double)w/h;
+                                        bool storedAxes=Math.Abs(jpegAspect/aspect-1)<.03;
+                                        bool turnedAxes=orientation>=5&&Math.Abs(jpegAspect*aspect-1)<.03;
+                                        if(w>0&&h>0&&(long)w*h<=80000000&&Math.Max(w,h)>=300&&(storedAxes||turnedAxes)&&!(storedAxes&&turnedAxes))
                                         {
                                             jpeg.Position=0;
                                             var poster=new BitmapImage();poster.BeginInit();poster.CacheOption=BitmapCacheOption.OnLoad;
                                             poster.StreamSource=jpeg;poster.DecodePixelWidth=Math.Max(1,(int)Math.Round(w*Math.Min(1,768.0/Math.Max(w,h))));
-                                            poster.EndInit();poster.Freeze();outcome.Surface=poster;
+                                            poster.EndInit();poster.Freeze();
+                                            outcome.Surface=storedAxes?Imaging.Oriented(poster,orientation):poster;
                                         }
                                     }
                                 }

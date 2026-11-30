@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Media.Imaging;
@@ -8,6 +9,16 @@ namespace AIPhotoStudio
 {
     internal sealed partial class StudioBridge
     {
+        private static string MissingVisionFile(Dictionary<string,object> args)
+        {
+            string folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"ui","BodyVision");
+            var files=new List<string>{"vision_bundle.mjs","face_landmarker.task"};
+            if(Object.Equals(args.ContainsKey("body")?args["body"]:null,true))files.Add("pose_landmarker_lite.task");
+            foreach(var file in files)if(!File.Exists(Path.Combine(folder,file)))return file;
+            foreach(var variant in new[]{"vision_wasm_internal","vision_wasm_nosimd_internal"})
+                if(File.Exists(Path.Combine(folder,"wasm",variant+".js"))&&File.Exists(Path.Combine(folder,"wasm",variant+".wasm")))return null;
+            return "wasm";
+        }
         private sealed class BodyInputTicket
         {
             internal string Token, PhotoId, SourceHash;
@@ -105,21 +116,25 @@ namespace AIPhotoStudio
             BodyGeometry pose=BodyAssets.ResolvePerson(values,index);
             var locks=new HashSet<string>(Strings(doc["locks"]),StringComparer.Ordinal);
             var patch=new Dictionary<string,double>();
+            bool uncertain=false;
             Action<string,int,int,int> propose=delegate(string baseKey,int a,int b,int amount)
             {
                 string key=BodyEdits.KeyFor(index,baseKey);
-                double visibility=Math.Min(pose.Points[a].Visibility,pose.Points[b].Visibility);
-                if(BodyAssets.CanAdjust(values,key) && !locks.Contains(key) && values[key]==0)
-                    patch[key]=Math.Max(1,Math.Round(amount*visibility));
+                if(BodyAssets.CanAdjust(values,key) && !locks.Contains(key) && values[key]==0){
+                    double confidence=pose.AutoConfidence(a,b);
+                    uncertain|=confidence<.65;
+                    patch[key]=Math.Max(1,Math.Round(amount*confidence));
+                }
             };
-            propose("body_shoulders",11,12,8);
-            propose("body_waist",23,24,16);
-            propose("body_thighs",25,26,12);
-            propose("body_leglength",27,28,9);
-            if(patch.Count==0)propose("body_arms",13,14,8);
-            if(patch.Count==0)propose("body_abdomen",23,24,8);
+            propose("body_shoulders",11,12,6);
+            propose("body_waist",23,24,10);
+            propose("body_thighs",25,26,8);
+            propose("body_leglength",27,28,6);
+            if(patch.Count==0)propose("body_arms",13,14,6);
+            if(patch.Count==0)propose("body_abdomen",23,24,6);
             if(patch.Count==0)throw new InvalidOperationException("当前可见部位已经调整或锁定，可在滑块上继续微调。");
-            return work.IssueProposal(args,patch,"人物 "+(index+1)+" · 自动美型","按所选人物的可见部位生成轻度调整。");
+            return work.IssueProposal(args,patch,"人物 "+(index+1)+" · 自动美型",uncertain?
+                "部分轮廓不清或与邻人接近，已降低这些部位的力度。请同位置核对后微调。":"按所选人物的可见部位生成轻度调整。");
         }
     }
 }

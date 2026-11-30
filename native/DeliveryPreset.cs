@@ -12,7 +12,7 @@ namespace AIPhotoStudio
         public int longEdge, quality, maxBytes, minEdge;
         internal string Extension { get { return format=="jpeg"?".jpg":format=="png"?".png":".tif"; } }
 
-        private static void CheckName(string name, int limit)
+        internal static void CheckName(string name, int limit)
         {
             if(String.IsNullOrWhiteSpace(name) || name.Length>limit || name!=name.Trim() || name.EndsWith(".",StringComparison.Ordinal) ||
                 name.IndexOfAny(Path.GetInvalidFileNameChars())>=0 || name.Any(Char.IsControl))

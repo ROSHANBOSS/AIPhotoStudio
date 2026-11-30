@@ -73,7 +73,7 @@ namespace AIPhotoStudio
         }
         private static void DropMachineSettings(WorkspaceDb copy)
         {
-            copy.Run("DELETE FROM settings WHERE name=? OR name GLOB 'delivery/v1/job/*' OR name GLOB 'delivery/v1/rows/*'",LastRestoreKey);
+            copy.Run("DELETE FROM settings WHERE name=? OR name GLOB 'recovery-point/v1/*' OR name GLOB 'delivery/v1/job/*' OR name GLOB 'delivery/v1/rows/*'",LastRestoreKey);
         }
         private static bool LocalOriginalAvailable(OriginalRecord record,CancellationToken token)
         {
@@ -85,9 +85,17 @@ namespace AIPhotoStudio
             if(drive.DriveType!=DriveType.Fixed&&drive.DriveType!=DriveType.Removable)return false;
             return OriginalAvailability(record,token)==Availability.Connected;
         }
-        internal object ExportLibrary(string destination,CancellationToken token)
+        internal object ExportLibrary(string destination,CancellationToken token,long byteLimit=ArchiveLimit)
         {
             string channel=Path.GetDirectoryName(Path.GetDirectoryName(databasePath));
+            return PackLibrary(channel,destination,token,byteLimit,path=>{lock(gate)db.Transaction(true,delegate{WorkspaceDb.Backup(databasePath,path);return true;});});
+        }
+        internal void CopyOtherChannel(string source,string destination,CancellationToken token)
+        {
+            CopyLibraryDirectory(source,destination,false,null,token);
+        }
+        private static object PackLibrary(string channel,string destination,CancellationToken token,long byteLimit,Action<string> snapshot)
+        {
             destination=Path.GetFullPath(destination);
             if(File.Exists(destination)||Directory.Exists(destination))throw new IOException("请选择新的图库包文件名。");
             string parent=Path.GetDirectoryName(destination),scratch=Path.Combine(parent,".aiphoto-"+NewId());
@@ -96,9 +104,9 @@ namespace AIPhotoStudio
             var hashes=new Dictionary<string,string>(StringComparer.Ordinal);
             try
             {
-                lock(gate)db.Transaction(true,delegate {WorkspaceDb.Backup(databasePath,dbCopy);return true;});
+                snapshot(dbCopy);
                 long photos;long totalBytes=0;
-                using(var copy=new WorkspaceDb(dbCopy,false)){DropMachineSettings(copy);photos=(long)copy.Scalar("SELECT count(*) FROM photos");}
+                using(var copy=new WorkspaceDb(dbCopy,false)){copy.Run("PRAGMA trusted_schema=OFF");DropMachineSettings(copy);photos=(long)copy.Scalar("SELECT count(*) FROM photos");}
                 using(var output=new FileStream(zipPath,FileMode.CreateNew,FileAccess.Write,FileShare.None))
                 using(var zip=new ZipArchive(output,ZipArchiveMode.Create))
                 {
@@ -106,7 +114,7 @@ namespace AIPhotoStudio
                         PlainEntry(path);using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read))
                         {
                             totalBytes+=stream.Length;
-                            if(totalBytes>ArchiveLimit||hashes.Count>=150000)throw new IOException("整库包目前支持 16 GiB、最多 15 万个资源。");
+                            if(totalBytes>Math.Min(ArchiveLimit,byteLimit)||hashes.Count>=150000)throw new IOException("整库包目前支持 16 GiB、最多 15 万个资源。");
                             using(var dest=zip.CreateEntry(key,CompressionLevel.Fastest).Open())hashes.Add(key,CopyDigest(stream,dest,stream.Length,token));
                         }
                         if(key!=LibraryDbEntry && Path.GetFileNameWithoutExtension(key)!=hashes[key])throw new InvalidDataException("编辑资源内容校验失败："+key);
@@ -123,7 +131,14 @@ namespace AIPhotoStudio
                             if(ArchiveAsset(key)>=0)add(key,file);
                         }
                     }
-                    using(var copy=new WorkspaceDb(dbCopy,true))CheckResources(copy,new HashSet<string>(hashes.Keys),token);
+                    using(var copy=new WorkspaceDb(dbCopy,true)){
+                        if((long)copy.Scalar("PRAGMA user_version")>=17)foreach(var row in copy.Rows("SELECT DISTINCT asset FROM managed_originals")){
+                            string asset=(string)row[0];
+                            if(!Regex.IsMatch(asset,AssetPattern))throw new InvalidDataException("图库内的原片副本校验失败。");
+                            PlainEntry(Path.Combine(channel,"Originals"));add(asset,Path.Combine(channel,asset));
+                        }
+                        CheckResources(copy,new HashSet<string>(hashes.Keys),token);
+                    }
                     var manifest=new JavaScriptSerializer{MaxJsonLength=32*1024*1024}.Serialize(new{format="AIPhotoStudio.library",version=1,files=hashes});
                     using(var writer=new StreamWriter(zip.CreateEntry("manifest.json").Open(),new UTF8Encoding(false)))writer.Write(manifest);
                 }
@@ -143,6 +158,7 @@ namespace AIPhotoStudio
         private sealed class LibraryManifest
         {
             public string format{get;set;} public int version{get;set;} public Dictionary<string,string> files{get;set;}
+            public List<PointOriginal> originals{get;set;}
         }
         internal object RestoreLibrary(string archive,string destination,CancellationToken token)
         {
@@ -169,35 +185,63 @@ namespace AIPhotoStudio
                         string key=entry.FullName;if(!seen.Add(key))throw new InvalidDataException("图库包包含重复项目。");
                         if(key=="manifest.json")continue;
                         string hash;
-                        if(!info.files.TryGetValue(key,out hash)||(key!=LibraryDbEntry&&(ArchiveAsset(key)<0||Path.GetFileNameWithoutExtension(key)!=hash)))
+                        bool media=Regex.IsMatch(key,AssetPattern);
+                        if(!info.files.TryGetValue(key,out hash)||(key!=LibraryDbEntry&&((!media&&ArchiveAsset(key)<0)||Path.GetFileNameWithoutExtension(key)!=hash)))
                             throw new InvalidDataException("图库包含未知文件或资源名称不符。");
                         total=checked(total+entry.Length);
-                        if(total>ArchiveLimit||(key!=LibraryDbEntry&&entry.Length>64L*1024*1024))throw new InvalidDataException("图库包或其中的资源过大。");
+                        if(total>ArchiveLimit||(key!=LibraryDbEntry&&entry.Length>(media?IngestLimit:64L*1024*1024)))throw new InvalidDataException("图库包或其中的资源过大。");
                         string target=Path.Combine(channel,key);Directory.CreateDirectory(Path.GetDirectoryName(target));
                         using(var input=entry.Open())using(var output=new FileStream(target,FileMode.CreateNew,FileAccess.Write,FileShare.None))
                             if(CopyDigest(input,output,entry.Length,token)!=hash||output.Length!=entry.Length)throw new InvalidDataException("图库包文件校验失败："+key);
                     }
                     using(var restored=new WorkspaceDb(Path.Combine(channel,LibraryDbEntry),false))
-                    {
-                        restored.Run("PRAGMA trusted_schema=OFF");
-                        long version=(long)restored.Scalar("PRAGMA user_version");
-                        var expectedObjects=version==15?expected.Where(s=>!s.StartsWith("table|photo_notes|",StringComparison.Ordinal)):expected;
-                        if((long)restored.Scalar("PRAGMA application_id")!=ApplicationId||(version!=15&&version!=Schema)||
-                            !expectedObjects.SequenceEqual(SchemaObjects(restored))||!Equals(restored.Scalar("PRAGMA quick_check"),"ok")||restored.Rows("PRAGMA foreign_key_check").Count!=0)
-                            throw new InvalidDataException("备份数据库格式或完整性检查未通过。");
-                        CheckResources(restored,seen,token);DropMachineSettings(restored);
-                        foreach(var row in restored.Rows(SourceColumns+"WHERE "+VisiblePhotos))
-                        {
-                            token.ThrowIfCancellationRequested();count++;var record=SourceFrom(row);
-                            if(!LocalOriginalAvailable(record,token)){missing++;if(names.Count<20)names.Add(Path.GetFileName(record.Path));}
-                        }
-                    }
+                        ValidateAndRelocate(restored,expected,seen,channel,destination,token,out count,out missing,names);
                 }
+                token.ThrowIfCancellationRequested();
                 Directory.Move(scratch,destination);
                 lock(gate)db.Run("INSERT OR REPLACE INTO settings(name,value) VALUES(?,?)",LastRestoreKey,destination);
                 return new{path=destination,photos=count,missing,names};
             }
             finally{RemoveTransferScratch(scratch);}
+        }
+        private static void ValidateAndRelocate(WorkspaceDb restored,string[] expected,ISet<string> seen,string channel,
+            string destination,CancellationToken token,out int count,out int missing,List<string> names,List<PointOriginal> pointOriginals=null)
+        {
+            missing=0;
+            restored.Run("PRAGMA trusted_schema=OFF");
+            long version=(long)restored.Scalar("PRAGMA user_version");
+            var expectedObjects=expected.Where(s=>(version>=16||!s.StartsWith("table|photo_notes|",StringComparison.Ordinal))&&
+                (version>=17||(!s.StartsWith("table|photo_versions|",StringComparison.Ordinal)&&!s.StartsWith("table|managed_originals|",StringComparison.Ordinal))));
+            if((long)restored.Scalar("PRAGMA application_id")!=ApplicationId||(version<15||version>Schema)||
+                !expectedObjects.SequenceEqual(SchemaObjects(restored))||!Equals(restored.Scalar("PRAGMA quick_check"),"ok")||restored.Rows("PRAGMA foreign_key_check").Count!=0)
+                throw new InvalidDataException("备份数据库格式或完整性检查未通过。");
+            CheckResources(restored,seen,token);DropMachineSettings(restored);
+            var owned=new HashSet<string>();
+            if(version>=17)foreach(var row in restored.Rows("SELECT m.photo_id,m.asset,s.sha256 FROM managed_originals m LEFT JOIN photo_sources s ON s.photo_id=m.photo_id")){
+                string id=(string)row[0],asset=(string)row[1];
+                if(row[2]==null||!Regex.IsMatch(asset,AssetPattern)||!seen.Contains(asset)||!Equals(Path.GetFileNameWithoutExtension(asset),HexDigest(Convert.FromBase64String((string)row[2]))))
+                    throw new InvalidDataException("图库内的原片副本校验失败。");
+                string target=Path.GetFullPath(Path.Combine(destination,Program.Channel,asset));
+                if(pointOriginals==null)using(var original=new OriginalFile(Path.GetFullPath(Path.Combine(channel,asset)))){
+                    restored.Run("UPDATE photos SET path=?,path_key=?,identity=CASE WHEN id=? THEN ? ELSE NULL END WHERE id=? OR id IN (SELECT photo_id FROM photo_versions WHERE original_id=?)",target,target.ToUpperInvariant(),id,original.Identity,id,id);
+                    restored.Run("UPDATE photo_sources SET stamp=? WHERE photo_id=? OR photo_id IN (SELECT photo_id FROM photo_versions WHERE original_id=?)",original.Stamp,id,id);
+                }
+                owned.Add(id);
+            }
+            count=Convert.ToInt32(restored.Scalar("SELECT count(*) FROM photos p WHERE "+VisiblePhotos));
+            var volumes=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+            foreach(var row in restored.Rows(SourceColumns+"WHERE "+(version>=17?PrimaryOriginal+" AND "+NeededOriginal:VisiblePhotos)))
+            {
+                token.ThrowIfCancellationRequested();var record=SourceFrom(row);
+                if(owned.Contains(record.Id))continue;
+                bool available=LocalOriginalAvailable(record,token);
+                if(!available){missing++;if(names.Count<20)names.Add(record.Path);}
+                if(pointOriginals!=null){
+                    string root=Path.GetPathRoot(record.Path)??"",kind;
+                    if(!volumes.TryGetValue(root,out kind))volumes[root]=kind=VolumeKind(root);
+                    pointOriginals.Add(new PointOriginal{path=record.Path,volume=kind,available=available});
+                }
+            }
         }
         internal string LastRestoredRoot(){lock(gate)return (string)db.Scalar("SELECT value FROM settings WHERE name=?",LastRestoreKey);}
     }

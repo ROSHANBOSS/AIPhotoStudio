@@ -1,11 +1,13 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {Modal} from './widgets';
-import {ExportMeasure,invoke,messageOf,Preview,requestId} from './model';
+import {ExportMeasure,invoke,messageOf,requestId} from './model';
 import {MatteFilter,mayHaveAlpha} from './transparency';
 import {LastOutput,PositionOutput,QualityProof} from './share-tools';
+import {outputDimensions,ShareReview,useShareReview} from './share-review';
+import {PersonalExports,Profile} from './personal-exports';
 
 export type ExportSettings={format:'jpeg'|'png'|'tiff';longEdge:number;quality:number;maxBytes?:number;minEdge?:number;matte?:string;measuredBytes?:number;
-  layout?:'pad'|'crop';outputWidth?:number;outputHeight?:number;positionX?:number;positionY?:number;background?:string};
+  layout?:'pad'|'crop';outputWidth?:number;outputHeight?:number;positionX?:number;positionY?:number;background?:string;profileId?:string};
 export const defaultExport:ExportSettings={format:'jpeg',longEdge:0,quality:95};
 export const validExport=(s:ExportSettings)=>Number.isInteger(s.longEdge)&&s.longEdge>=0&&s.longEdge<=65535&&Number.isInteger(s.quality)&&s.quality>=1&&s.quality<=100&&
   (!s.layout||[s.outputWidth,s.outputHeight].every(v=>Number.isInteger(v)&&v!>0&&v!<=65535)&&s.outputWidth!*s.outputHeight!<=80000000)&&
@@ -53,22 +55,35 @@ export function ExportFields({value,change,busy,width,height,note=true,batch=fal
       {showColor&&<label>自选底色<input type="color" aria-label="自选 JPEG 底色" value={matte} onChange={e=>change({...value,matte:e.target.value})}/></label>}</>}
   </div>{note&&<p className="export-note">{value.layout?(validExport(value)?'成品 '+value.outputWidth+' × '+value.outputHeight+' 像素。':'宽高须为 1–65,535，总像素须在 8000 万以内。'):size&&width&&height?'成品 '+Math.max(1,Math.round(size*width))+' × '+Math.max(1,Math.round(size*height))+' 像素。':'按各图构图比例缩小。'}导出时移除拍摄信息和 GPS 位置，嵌入 sRGB 色彩配置。</p>}</fieldset>;
 }
-export function ExportDialog({id,revision,name,width,height,cutout,busy,write,close}:{id:string;revision:number;name:string;width:number;height:number;cutout?:boolean;busy:boolean;write:(v:ExportSettings)=>void;close:()=>void}){
+export function ExportDialog({id,revision,name,width,height,cutout,framed,busy:parentBusy,write,close}:{id:string;revision:number;name:string;width:number;height:number;cutout?:boolean;framed:boolean;busy:boolean;write:(v:ExportSettings)=>Promise<string|undefined>;close:()=>void}){
   const [options,setOptions]=useState<ExportSettings>(defaultExport);
+  const [quick,setQuick]=useState('original'),[advanced,setAdvanced]=useState(false),[prefsReady,setPrefsReady]=useState(false);
+  const [registration,setRegistration]=useState(false);
+  const [last,setLast]=useState<{directory:string;options:ExportSettings;profileId?:string}|null>(null),[profiles,setProfiles]=useState<Profile[]>([]);
+  const [profileEdit,profilesChanged]=useState(0);
   const [plan,setPlan]=useState<ExportMeasure[]>(),[choice,setChoice]=useState(-1),[error,setError]=useState(''),[measuring,setMeasuring]=useState(false);
-  const [proof,setProof]=useState('');const active=useRef('');
+  const review=useShareReview(id,revision),proof=review.image,active=useRef('');
+  const [profileBusy,setProfileBusy]=useState(false),[fieldKey,setFieldKey]=useState(0),[saveError,setSaveError]=useState('');
+  const busy=parentBusy||profileBusy||!prefsReady;
   const [proofOpen,setProofOpen]=useState(false),[point,setPoint]=useState({x:.5,y:.5});
   const limited=options.format==='jpeg'&&!!options.maxBytes;
+  useEffect(()=>{let live=true;void invoke<typeof last>('exportDefaults',{id,revision}).then(v=>{
+    if(live&&v){setLast(v);setOptions({...v.options,profileId:v.profileId});setQuick('last');setFieldKey(n=>n+1);}
+  }).catch(e=>{if(live)setError(messageOf(e));}).finally(()=>{if(live)setPrefsReady(true);});return()=>{live=false;};},[id,revision]);
+  useEffect(()=>{let live=true;void invoke<Profile[]>('shareProfiles',{id}).then(p=>{if(live)setProfiles(p);})
+    .catch(e=>{if(live)setSaveError(messageOf(e));});return()=>{live=false;};},[id,profileEdit]);
   useEffect(()=>{
     setPlan(undefined);setChoice(-1);setMeasuring(false);setError('');
     return ()=>{if(active.current){void invoke('cancelJpegPlan',{ticket:active.current}).catch(()=>{});active.current='';}};
   },[id,revision]);
-  useEffect(()=>{
-    let live=true;setProof('');
-    void invoke<Preview>('preview',{id,revision,maxEdge:480}).then(p=>{if(live)setProof(p.image);}).catch(()=>{});
-    return ()=>{live=false;};
-  },[id,revision,name]);
-  function change(v:ExportSettings){setOptions(v);setPlan(undefined);setChoice(-1);setError('');}
+  function change(v:ExportSettings){setOptions(v);setPlan(undefined);setChoice(-1);setError('');setSaveError('');}
+  function quickPick(value:string){
+    const profile=profiles.find(p=>p.id===value);
+    const next=profile?{...profile.options,profileId:profile.id}:value==='last'&&last?{...last.options,profileId:last.profileId}:
+      value==='chat'?{...defaultExport,longEdge:1080,quality:85}:
+      value==='registration'?{...defaultExport,quality:95,layout:'crop' as const,outputWidth:300,outputHeight:400,maxBytes:100000}:defaultExport;
+    setQuick(value);setRegistration(value==='registration');change(next);setFieldKey(k=>k+1);setAdvanced(value==='registration');
+  }
   async function measure(){
     const ticket=requestId();active.current=ticket;setMeasuring(true);setError('');
     try{
@@ -82,10 +97,20 @@ export function ExportDialog({id,revision,name,width,height,cutout,busy,write,cl
   }
   const picked=choice>=0?plan?.[choice]:undefined;
   const selected=limited&&picked?{...options,longEdge:options.layout?0:Math.max(picked.width,picked.height),quality:picked.quality,measuredBytes:picked.bytes,minEdge:0}:options;
+  const requestedEdge=Math.min(Math.max(width,height),options.longEdge||Math.max(width,height));
+  const reusable=limited&&picked&&!options.layout&&Math.max(picked.width,picked.height)<requestedEdge?
+    {...options,longEdge:Math.max(picked.width,picked.height)}:options;
   return <Modal title="导出设置" close={busy?()=>{}:close}><p className="dialog-note">{name}</p>
-    <LastOutput id={id} revision={revision}/>
-    <ExportFields value={options} change={change} busy={busy||measuring} width={width} height={height}/>
+    <fieldset className="export-fields" disabled={busy||measuring}><label>常用导出规格<select aria-label="常用导出规格" value={quick} onChange={e=>quickPick(e.target.value)}>
+      {quick==='custom'&&<option value="custom">当前自定义设置</option>}{last&&<option value="last">沿用上次导出</option>}<option value="original">原尺寸 JPEG</option><option value="chat">聊天图 · 1080 px</option>
+      <option value="registration">报名照 · 自定要求</option>{profiles.map(p=><option key={p.id} value={p.id} translate="no">{p.name}</option>)}</select></label>
+      <small>{validExport(options)?outputDimensions(options,width,height).join(' × ')+' px':''} · {options.format.toUpperCase()} {options.maxBytes?'≤ '+options.maxBytes.toLocaleString()+' B':''}</small>
+      <small>保存位置 · {last?<span translate="no">{last.directory}</span>:'另存时选择文件夹'}</small></fieldset>
+    <details className="export-advanced" open={advanced} onToggle={e=>setAdvanced(e.currentTarget.open)}><summary>调整尺寸、格式与取景</summary>
+    {registration&&<small>示例尺寸与体积可改，请填写本次报名的实际要求。</small>}
+    <ExportFields key={fieldKey} value={options} change={v=>{change(v);if(!registration)setQuick('custom');}} busy={busy||measuring} width={width} height={height}/>
     {options.layout&&validExport(options)&&<fieldset className="export-fields" disabled={busy||measuring}><PositionOutput value={options} change={change} image={proof} width={width} height={height}/></fieldset>}
+    </details>
     {options.format==='jpeg'&&proof&&!options.layout&&(cutout||mayHaveAlpha(name))&&<div className="export-matte-proof"><MatteFilter id="export-paper" color={options.matte||'#ffffff'}/><img src={proof} alt="JPEG 底色预览"/></div>}
     {limited&&<div className="export-budget"><button className="secondary small" disabled={busy||measuring||!validExport(options)} onClick={()=>void measure()}>{measuring?'正在试算…':'试算可用尺寸'}</button>
       <small>按带色彩配置的实际 JPEG 计算，1 MB = 1,000,000 字节。</small>
@@ -98,8 +123,13 @@ export function ExportDialog({id,revision,name,width,height,cutout,busy,write,cl
       {error&&<p role="alert" className="field-error">{error}</p>}</div>}
     {options.format==='jpeg'&&(!limited||picked)&&validExport(options)&&<details className="export-quality-proof" open={proofOpen} onToggle={e=>setProofOpen(e.currentTarget.open)}><summary>选择位置检查 JPEG 细节（100%）</summary>
       {proofOpen&&<QualityProof id={id} revision={revision} options={selected} width={width} height={height} point={point} select={setPoint}/>}</details>}
+    {validExport(selected)&&<ShareReview review={review} value={selected} width={width} height={height} framed={framed} registration={registration}/>}
+    <PersonalExports id={id} revision={revision} options={reusable} width={width} height={height} image={proof} busy={busy||measuring}
+      working={setProfileBusy} updated={()=>profilesChanged(n=>n+1)} change={v=>{change(v);setQuick(v.profileId||'original');setFieldKey(n=>n+1);}}/>
+    <LastOutput id={id} revision={revision}/>
+    {saveError&&<p role="alert" className="field-error">{saveError} 请更换保存位置或调整规格后重试。</p>}
     <div className="dialog-actions"><button className="secondary" disabled={busy} onClick={close}>取消</button>
-      <button className="primary" disabled={busy||measuring||!validExport(options)||limited&&!picked} onClick={()=>write(selected)}>选择保存位置</button></div>
+      <button className="primary" disabled={busy||measuring||!proof||!validExport(options)||limited&&!picked} onClick={async()=>setSaveError((await write(selected))||'')}>{saveError?'更换位置重试':'选择保存位置'}</button></div>
   </Modal>;
 }
 

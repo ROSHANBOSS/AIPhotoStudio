@@ -22,7 +22,8 @@ export function localSection(wanted:LocalSection,brush:boolean,face:boolean,segm
   if(wanted==='brush'&&brush)return 'brush';
   return brush?'brush':face?'face':'segment';
 }
-type MaskInfo={slot:number;name:string;kind:string};
+export type MaskCombination={first:number;second:number;operation:'intersect'|'subtract'};
+type MaskInfo={slot:number;name:string;kind:string;manualFace?:boolean;combination?:MaskCombination|null};
 type MaskState={masks:MaskInfo[];slot:number;alpha?:string|null;guard?:string|null;geometry?:GradientGeometry|null;range?:RangeSettings|null;structure?:BrushStroke[]};
 type Markings = MaskState & {id:string;revision:number;base:BrushStroke[];draft:BrushStroke[];conflict:boolean;
   past:BrushStroke[][];future:BrushStroke[][];draftTool?:Tool};
@@ -76,6 +77,7 @@ export function useLocalEdits(photo:Photo|null, revision:number, read:boolean, n
   const [radius,setRadius]=useState(.065);
   const [strength,setStrength]=useState(1);
   const [showOverlay,setShowOverlay]=useState(true);
+  const [combining,setCombining]=useState<{key:string;alpha:string|null}|null>(null);
   const [displayMode,setDisplayMode]=useState<MaskDisplay>('pink');
   const [heldMask,setHeldMask]=useState('');
   const [garmentGuide,setGarmentGuide]=useState<{left:number;top:number;width:number}|null>(null);
@@ -89,6 +91,8 @@ export function useLocalEdits(photo:Photo|null, revision:number, read:boolean, n
   const [detecting,setDetecting]=useState(false);
   const [faceError,setFaceError]=useState('');
   const activeKey=useRef('');activeKey.current=(photo?.id||'')+'@'+revision;
+  const compose=combining?.key===activeKey.current&&read&&section==='brush'&&!structure?combining:null;
+  const showCombination=(alpha:string|null)=>{setShowOverlay(true);setInspectingLight(false);setCombining({key:activeKey.current,alpha});};
   const [sample,setSample]=useState<{key:string;point:NormalizedPoint}|null>(null);
   const samplePoint=sampleActive&&section==='brush'&&tool==='sampleRepair'&&sample?.key===activeKey.current?sample.point:null;
   useEffect(()=>{setSample(null);},[photo?.id,revision,section,tool,sampleActive]);
@@ -115,10 +119,10 @@ export function useLocalEdits(photo:Photo|null, revision:number, read:boolean, n
     document.addEventListener('visibilitychange',visibility);
     return ()=>{window.removeEventListener('blur',release);document.removeEventListener('visibilitychange',visibility);};
   },[]);
-  const shownGradient=candidate?.alpha||range?null:gradient?gradientPreview:savedGradient;
-  const displayedStrokes=candidate?.alpha||gradient?.creating||range?.creating?emptyStrokes:strokes;
-  const prediction=range?range.alpha:gradient?null:candidate?.alpha||(ready?record.alpha:null);
-  const guard=range||gradient?null:candidate?.alpha?candidate.guard:ready?record.guard:null;
+  const shownGradient=compose||candidate?.alpha||range?null:gradient?gradientPreview:savedGradient;
+  const displayedStrokes=compose||candidate?.alpha||gradient?.creating||range?.creating?emptyStrokes:strokes;
+  const prediction=compose?compose.alpha:range?range.alpha:gradient?null:candidate?.alpha||(ready?record.alpha:null);
+  const guard=compose||range||gradient?null:candidate?.alpha?candidate.guard:ready?record.guard:null;
   const previousCoverage=useRef<MaskCoverage|null>(null);
   const coverage=useMemo(()=>ready&&read&&photo?brushCoverage(Math.max(1,photo.width),Math.max(1,photo.height),displayedStrokes,previousCoverage.current,prediction,guard,shownGradient):null,
     [ready,read,photo?.id,photo?.width,photo?.height,displayedStrokes,prediction,guard,shownGradient]);
@@ -260,8 +264,11 @@ export function useLocalEdits(photo:Photo|null, revision:number, read:boolean, n
   };
   const chooseTool=(value:Tool)=>{setTool(value);setInspectingLight(false);setSample(null);if(isSpotRepair(value))setHealPreview(false);
     if(value==='redEye')setRadius(.015);else if(tool==='redEye')setRadius(r=>Math.max(.005,r));};
-  return {ready,dirty,tool,setTool:chooseTool,radius,setRadius,strength,setStrength,visible,setVisible,displayMode,setDisplayMode,healPreview,setHealPreview,loadError,garmentGuide,setGarmentGuide,
+  return {ready,dirty,draftKind,tool,setTool:chooseTool,radius,setRadius,strength,setStrength,visible,setVisible,displayMode,setDisplayMode,healPreview,setHealPreview,loadError,garmentGuide,setGarmentGuide,
     bypassSlot,canBypass:!!holdKey,holdMask:()=>setHeldMask(holdKey),releaseMask:()=>setHeldMask(''),
+    compose,showCombination,closeCombination:()=>setCombining(null),photoKey:activeKey.current,
+    previewCombination:(first:number,second:number,mode:string,editing:boolean)=>invoke<{alpha:string}>('maskCompositionPreview',
+      {id:photo?.id,revision,first,second,mode,editing,maskSlot:wanted}),
     edgeBrush,samplePoint,sampleClick,clearSample:()=>setSample(null),
     slot:ready?record.slot:wanted,masks:ready?record.masks:[],category:candidate,alpha:ready?record.alpha:null,
     gradient,savedGradient,gradientPreview,gradientChanged,startGradient,changeGradient,cancelGradient:()=>setGradientJob(null),
@@ -380,31 +387,28 @@ export function LocalOverlay({photo,local,busy,faceMode,originalHeal=false}: {ph
     }
   };
   const guided=local.edgeBrush.enabled&&(local.tool==='paint'||local.tool==='erase');
-  const enabled=!faceMode&&local.ready&&!busy&&!local.conflict&&!local.gradient&&!local.range&&local.tool!=='hand'&&local.slot>=0&&(!local.category||!!local.category.error)&&(!guided||!!local.edgeBrush.guide);
+  const enabled=!faceMode&&local.ready&&!busy&&!local.conflict&&!local.compose&&!local.gradient&&!local.range&&local.tool!=='hand'&&local.slot>=0&&(!local.category||!!local.category.error)&&(!guided||!!local.edgeBrush.guide);
   const diameter=2*local.radius*Math.min(photo.width||1,photo.height||1);
-  return <div ref={holder} className={'local-overlay '+(enabled?'interactive':'')} aria-label={faceMode?'人脸检测框':'局部画笔画布'}
-    onPointerDown={e=>{
-      if(!enabled||e.button!==0||drawing.current)return;
-      e.stopPropagation();e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId);
-      const point=pointAt(e),available=8192-local.strokes.reduce((n,s)=>n+s.points.length,0);
+  const keyboard=enabled&&(local.tool==='paint'||local.tool==='erase');
+  const startMark=(point:NormalizedPoint,pointer:number,reverse=false)=>{
+      if(guided&&local.edgeBrush.fine&&!local.edgeBrush.excluded){
+        local.edgeBrush.setExcluded(point);local.edgeBrush.setHint('已取保护色。从另一侧起笔，覆盖细发或镜框。');return;
+      }
+      const available=8192-local.strokes.reduce((n,s)=>n+s.points.length,0);
       const limit=Math.max(1,Math.min(2048,available));
       if(local.tool==='hand')return;
       local.resumePainting();
-      const stroke:BrushStroke={kind:local.tool==='paint'?'maskPaint':local.tool==='erase'?'maskErase':local.tool==='restore'?'erase':local.tool,
+      const stroke:BrushStroke={kind:local.tool==='paint'?(reverse?'maskErase':'maskPaint'):local.tool==='erase'?(reverse?'maskPaint':'maskErase'):local.tool==='restore'?'erase':local.tool,
         points:[point],radius:local.radius,strength:local.strength};
-      const domain=guided&&local.edgeBrush.guide?seedEdge(local.edgeBrush.guide,point):undefined;
-      if(domain===null){local.edgeBrush.setHint('此处完全透明，请从可见的颜色上起笔。');return;}
+      const domain=guided&&local.edgeBrush.guide?seedEdge(local.edgeBrush.guide,point,local.edgeBrush.fine?local.edgeBrush.excluded:null):undefined;
+      if(domain===null){local.edgeBrush.setHint(local.edgeBrush.fine?'两侧颜色太接近或透明，请重新取色或改用普通画笔。':'此处完全透明，请从可见的颜色上起笔。');return;}
       const trace=isMaskStroke(stroke.kind)&&local.coverage?{kind:stroke.kind,weights:new Float32Array(local.coverage.paint.length),edge:domain?liveEdge(domain):undefined}:undefined;
       if(trace&&local.coverage)addMaskSegment(local.coverage,trace.weights,stroke,point,point,trace.edge);
-      drawing.current={pointer:e.pointerId,minDist:.0015,limit,stroke,trace,domain};setCursor(point);redraw();
-    }} onPointerMove={e=>{
-      if(!enabled)return;
-      e.stopPropagation();const point=pointAt(e);setCursor(point);
-      if(drawing.current?.pointer===e.pointerId){track(point);redraw();}
-    }} onPointerLeave={()=>{if(!drawing.current)setCursor(null);}}
-    onPointerUp={e=>{
-      if(!enabled||drawing.current?.pointer!==e.pointerId)return;
-      e.stopPropagation();track(pointAt(e),true);const {stroke,domain}=drawing.current;drawing.current=null;redraw();
+      drawing.current={pointer,minDist:.0015,limit,stroke,trace,domain};setCursor(point);redraw();
+  };
+  const finishMark=(point:NormalizedPoint)=>{
+      if(!drawing.current)return;
+      track(point,true);const {stroke,domain}=drawing.current;drawing.current=null;redraw();
       if(domain){
         const mark=packEdge(domain,stroke);stroke.edge=mark.edge;
         local.edgeBrush.setHint(mark.weak?'这笔附近轮廓不明显，请检查覆盖范围。可关闭贴边继续画或擦除。':'');
@@ -414,6 +418,40 @@ export function LocalOverlay({photo,local,busy,faceMode,originalHeal=false}: {ph
       }else if(stroke.kind!=='warp'||(stroke.points.length===2&&Math.hypot(stroke.points[0].x-stroke.points[1].x,stroke.points[0].y-stroke.points[1].y)>.0005)){
         if(local.add(stroke)&&isSpotRepair(stroke.kind)&&originalHeal)local.setHealPreview(true);
       }
+  };
+  return <div ref={holder} className={'local-overlay '+(enabled?'interactive':'')} aria-label={faceMode?'人脸检测框':'局部画笔画布'}
+    tabIndex={keyboard?0:undefined} role={keyboard?'application':undefined} aria-description={keyboard?'方向键移动，Shift 微调，空格点画，Enter 开始或结束一笔，退格撤回。':undefined}
+    onFocus={e=>{if(keyboard&&e.target===holder.current)setCursor(p=>p??{x:.5,y:.5});}}
+    onBlur={()=>{if(drawing.current?.pointer===-1){drawing.current=null;redraw();}}}
+    onKeyDown={e=>{
+      if(!keyboard||e.target!==holder.current||e.ctrlKey||e.metaKey||e.altKey)return;
+      const p=cursor??{x:.5,y:.5};
+      if(['ArrowLeft','ArrowRight','ArrowDown','ArrowUp'].includes(e.key)){
+        e.preventDefault();e.stopPropagation();const r=e.currentTarget.getBoundingClientRect();
+        const dx=e.shiftKey?1/photo.width:8/Math.max(1,r.width),dy=e.shiftKey?1/photo.height:8/Math.max(1,r.height);
+        const next={x:clamp(p.x+(e.key==='ArrowLeft'?-dx:e.key==='ArrowRight'?dx:0),0,1),y:clamp(p.y+(e.key==='ArrowUp'?-dy:e.key==='ArrowDown'?dy:0),0,1)};
+        setCursor(next);if(drawing.current?.pointer===-1){track(next,true);redraw();}return;
+      }
+      if(!['Enter',' ','Backspace','Escape'].includes(e.key))return;
+      e.preventDefault();e.stopPropagation();if(e.repeat)return;
+      if(e.key==='Backspace'||e.key==='Escape'){
+        if(drawing.current){drawing.current=null;redraw();}else if(e.key==='Backspace')local.undo(true);return;
+      }
+      if(drawing.current?.pointer===-1)finishMark(p);
+      else if(!drawing.current){startMark(p,-1);if(e.key===' ')finishMark(p);}
+    }}
+    onPointerDown={e=>{
+      if(!enabled||e.button!==0||drawing.current)return;
+      e.stopPropagation();e.preventDefault();e.currentTarget.focus({preventScroll:true});e.currentTarget.setPointerCapture(e.pointerId);
+      startMark(pointAt(e),e.pointerId,e.altKey);
+    }} onPointerMove={e=>{
+      if(!enabled)return;
+      e.stopPropagation();const point=pointAt(e);setCursor(point);
+      if(drawing.current?.pointer===e.pointerId){track(point);redraw();}
+    }} onPointerLeave={()=>{if(!drawing.current&&document.activeElement!==holder.current)setCursor(null);}}
+    onPointerUp={e=>{
+      if(!enabled||drawing.current?.pointer!==e.pointerId)return;
+      e.stopPropagation();finishMark(pointAt(e));
     }} onPointerCancel={e=>{e.stopPropagation();drawing.current=null;redraw();setCursor(null);}}
     onLostPointerCapture={e=>{if(drawing.current?.pointer===e.pointerId){drawing.current=null;setCursor(null);redraw();}}} onDoubleClick={e=>{if(enabled)e.stopPropagation();}}>
     <canvas ref={baseCanvas} width={canvasSize.w} height={canvasSize.h}/>
@@ -473,11 +511,18 @@ export function LocalPanel({local,canBrush,canFace,canSegment,segment,photo,peop
           onKeyUp={e=>{if(e.key===' '||e.key==='Enter'){e.preventDefault();e.stopPropagation();local.releaseMask();}}}>
           {local.bypassSlot===undefined?'按住暂时关闭本层蒙版':'松开恢复本层蒙版'}</button>
         <MaskList key={personScene} local={local} people={people} busy={locked} manage={onManage} previewReady={previewReady} replacingBackground={replacingBackground}/></>}
-      {!local.gradient&&!local.range&&<><div className="brush-modes local-mask-modes">{modes.filter(m=>m.value==='paint'||m.value==='erase'||m.value==='hand').map(toolButton)}</div>
+      {!local.compose&&!local.gradient&&!local.range&&<><div className="brush-modes local-mask-modes">{modes.filter(m=>m.value==='paint'||m.value==='erase'||m.value==='hand').map(toolButton)}</div>
       <p>{modes.find(m=>m.value===local.tool)?.hint}</p>
       {(local.tool==='paint'||local.tool==='erase')&&<><label><input type="checkbox" disabled={locked} checked={local.edgeBrush.enabled}
         onChange={e=>local.edgeBrush.setEnabled(e.target.checked)}/>画笔自动贴边</label>
-        {local.edgeBrush.enabled&&<p role="status">{local.edgeBrush.error||local.edgeBrush.hint||(local.edgeBrush.pending?'正在读取原片轮廓…':'从想要保留或擦除的一侧起笔，沿轮廓移动。')}</p>}</>}
+        <p>按住 Alt 落笔可临时切换补涂与擦除，松开后继续原工具。</p>
+        {local.edgeBrush.enabled&&<><label><input type="checkbox" disabled={locked} checked={local.edgeBrush.fine} onChange={e=>{
+          local.edgeBrush.setFine(e.target.checked);local.edgeBrush.setExcluded(null);local.edgeBrush.setHint('');
+        }}/>细发与镜框双侧取色</label>
+        {local.edgeBrush.fine&&local.edgeBrush.excluded&&<button className="text-button" onClick={()=>{local.edgeBrush.setExcluded(null);local.edgeBrush.setHint('');}}>重选保护色</button>}
+        <p role="status">{local.edgeBrush.error||local.edgeBrush.hint||(local.edgeBrush.pending?'正在读取原片轮廓…':local.edgeBrush.fine?
+          local.edgeBrush.excluded?'从另一侧起笔，沿细发或镜框涂抹。':'先点击笔迹要避开的颜色，再从另一侧起笔。':'从想要保留或擦除的一侧起笔，沿轮廓移动。')}</p></>}
+        <details><summary>键盘修边</summary><p>方向键移动，Shift 微调，空格点画，Enter 开始或结束一笔，退格撤回。</p></details></>}
       {local.tool==='sampleRepair'&&(!warpedHeal||!local.healPreview)&&<div className="sample-repair-step" role="status">
         <b>{local.samplePoint?'② 点一下要修的污点':'① 点一处干净纹理'}</b>
         {local.samplePoint&&<button className="text-button" disabled={locked} onClick={local.clearSample}>重新选取样点</button>}

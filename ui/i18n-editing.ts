@@ -4,9 +4,10 @@ import {masks} from './i18n-editing-masks';
 import {native} from './i18n-editing-native';
 import {errors} from './i18n-editing-errors';
 import {canvas} from './i18n-editing-canvas';
+import * as roadPeople from './i18n-road-people';
 
 export const strings: Record<string,string> = {
-  ...manual, ...masks, ...portrait, ...native, ...errors, ...canvas,
+  ...manual, ...masks, ...portrait, ...native, ...errors, ...canvas,...roadPeople.strings,
   '青色': 'Aqua',
   '曝光': 'Exposure',
   '明度': 'Luminance',
@@ -44,6 +45,7 @@ const plural=(n:string,word:string)=>n+' '+word+(n==='1'?'':'s');
 const changes=(rows:string)=>rows.split('，').map(row=>row.replace(/^(.+?)\s+([+−\d.-]+)\s*→\s*([+−\d.-]+)$/,
   (_match,control:string,from:string,to:string)=>region(control)+' '+from+' → '+to)).join(', ');
 export const patterns: Array<[RegExp,(...groups:string[])=>string]> = [
+  ...roadPeople.patterns,
   [/^(.+\s+[+−\d.-]+\s*→\s*[+−\d.-]+)$/, changes],
   [/^(.+?)(参数选项|选项|数值|的锁定与历史)$/, (control,suffix)=>region(control)+' '+label(suffix)],
   [/^还原人物\s*(\d+)\s*的美颜$/, n=>'Reset retouching for person '+n],

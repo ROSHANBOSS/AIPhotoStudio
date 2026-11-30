@@ -7,6 +7,7 @@ export type AreaTool='privacy'|'guard';
 type GuardTool='protectRect'|'guardPaint'|'guardErase';
 export type AreaMark={kind:'redactRect'|GuardTool;points:NormalizedPoint[];radius?:number|null};
 export type AreaDraft={areaTool:AreaTool;areas:AreaMark[]};
+type TextCandidate=FaceRect&{kind:'email'|'phone'};
 type RecordState={id:string;tool:AreaTool;revision:number;base:AreaMark[];marks:AreaMark[];redactions:AreaMark[];conflict:boolean};
 const empty:AreaMark[]=[];
 const equal=(a:AreaMark[],b:AreaMark[])=>a===b||JSON.stringify(a)===JSON.stringify(b);
@@ -16,9 +17,12 @@ export function useAreaEditor(id:string|undefined,revision:number,tool:AreaTool|
   const [error,setError]=useState(''),[attempt,setAttempt]=useState(0);
   const [preview,setPreview]=useState(false),[replace,setReplace]=useState<number|null>(null);
   const [pickFaces,setPickFaces]=useState(false);
+  const [textReview,setTextReview]=useState<{items:TextCandidate[];selected:number[];message:string;busy:boolean}|null>(null);
+  const ocrRequest=useRef(0);
   const [guardTool,setGuardTool]=useState<GuardTool>('protectRect'),[radius,setRadius]=useState(.035);
   const key=(id??'')+'/'+tool,record=records[key];
   const ready=!!record&&record.revision===revision;
+  useLayoutEffect(()=>{setTextReview(null);return ()=>{ocrRequest.current++;};},[key,revision]);
   useLayoutEffect(()=>{setPreview(false);setPickFaces(false);setReplace(null);setGuardTool('protectRect');setError('');},[key,revision]);
   useEffect(()=>{
     if(!id||!tool||ready)return;
@@ -51,7 +55,26 @@ export function useAreaEditor(id:string|undefined,revision:number,tool:AreaTool|
     persist(id,'privacy',null);
     setRecords(all=>{const next={...all};delete next[id+'/privacy'];return next;});
   }
+  async function scanText(){
+    if(!ready||tool!=='privacy'||record.conflict)return;
+    const request=++ocrRequest.current;setPreview(false);setReplace(null);
+    setTextReview({items:[],selected:[],busy:true,message:'正在本机识别文字…'});
+    try{
+      const {candidates,truncated}=await invoke<{candidates:TextCandidate[];truncated:boolean}>('privacyText',{id,revision});
+      if(request!==ocrRequest.current)return;
+      setTextReview({items:candidates,selected:candidates.map((_,i)=>i),busy:false,message:truncated?'候选框超过 64 处，请逐一检查并手动补框。':candidates.length?'对照画面勾选要遮挡的文字。遗漏处可手动画框。':'未识别出手机号或邮箱。请检查小字、姓名和其他隐私并手动补框。'});
+    }catch(e){if(request===ocrRequest.current)setTextReview({items:[],selected:[],busy:false,message:messageOf(e)});}
+  }
+  function acceptText(){
+    if(!textReview||!ready||record.conflict)return;
+    const additions=textReview.selected.map(i=>textReview.items[i]).map(c=>({kind:'redactRect' as const,points:[{x:c.x,y:c.y},{x:c.x+c.width,y:c.y+c.height}]}))
+      .filter(m=>!marks.some(prior=>equal([prior],[m])));
+    if(marks.length+additions.length>64){setError('已有 64 处标记，请先移除或重画现有范围。');return;}
+    write([...marks,...additions]);setTextReview(null);
+  }
   return {marks,ready,dirty,redactions:ready?record.redactions:empty,conflict:!!record?.conflict,error,preview,replace,guardTool,radius,setRadius,
+    textReview,scanText,acceptText,dismissText:()=>{ocrRequest.current++;setTextReview(null);},
+    toggleText:(i:number)=>setTextReview(prev=>prev&&({...prev,selected:prev.selected.includes(i)?prev.selected.filter(n=>n!==i):[...prev.selected,i]})),
     pickGuard:(kind:GuardTool)=>{setGuardTool(kind);setReplace(null);setPreview(false);},
     setPreview:(value:boolean)=>{setPreview(value);setReplace(null);},
     replaceAt:(index:number)=>{setReplace(replace===index?null:index);setGuardTool('protectRect');setPreview(false);},
@@ -141,6 +164,9 @@ export function AreaOverlay({editor,tool,busy,w,h,faces}:{editor:Editor;tool:Are
       {brushing&&hover&&<circle cx={hover.x*w} cy={hover.y*h} r={editor.radius*Math.min(w,h)} stroke="white" strokeWidth="1.5" fill="none" vectorEffect="non-scaling-stroke"/>}</svg>}
     {(tool==='privacy'?displayed:editor.redactions).map((mark,i)=>{const box=rectOf(mark);return <span key={i} className="area-box redaction" data-move={tool==='privacy'?i:undefined} style={{left:box.x*100+'%',top:box.y*100+'%',width:box.width*100+'%',height:box.height*100+'%',
       pointerEvents:tool==='privacy'&&editor.replace===null?'auto':'none',cursor:'move'}}/>;})}
+    {tool==='privacy'&&editor.textReview?.items.map((c,i)=><span key={'text'+i} aria-hidden="true"
+      style={{position:'absolute',pointerEvents:'none',border:'2px dashed '+(editor.textReview!.selected.includes(i)?'#ffbd39':'#aaa'),
+        color:'white',textShadow:'0 1px 3px black',left:c.x*100+'%',top:c.y*100+'%',width:c.width*100+'%',height:c.height*100+'%'}}>{i+1}</span>)}
     {tool==='privacy'&&editor.pickFaces&&editor.replace===null&&faces.map((face,i)=>{
       const mark=faceMark(face),selected=editor.marks.some(m=>equal([m],[mark]));
       if(selected)return null;
@@ -156,6 +182,11 @@ export function AreaPanel({editor,tool,busy,close,save,faces,detect,detecting,fa
   const privacy=tool==='privacy';const labels:Record<AreaMark['kind'],string>={redactRect:'遮挡',protectRect:'保护框',guardPaint:'补保护',guardErase:'擦保护'};
   return <section className="area-panel"><h2 className="body-title">{privacy?'隐私遮挡':'文字与直线保护'}</h2>
     <p className="local-hint">{privacy?'在原片上拖框遮住姓名、工牌或人脸。拖动黑框可挪动位置。应用后，遮挡会写进成品。':'在原片上框住标题或门框，青色区域在人体美型时保持原位。可用画笔补边或擦开重叠的肩部。'}</p>
+    {privacy&&<><button className="secondary small" disabled={busy||!editor.ready||editor.textReview?.busy||editor.conflict} onClick={()=>void editor.scanText()}>识别手机号和邮箱</button>
+      {editor.textReview&&<div className="local-section"><p role="status">{editor.textReview.message}</p>
+        {editor.textReview.items.map((c,i)=><label key={i} className="area-row"><input type="checkbox" checked={editor.textReview!.selected.includes(i)} onChange={()=>editor.toggleText(i)}/>{i+1} · {c.kind==='email'?'邮箱':'手机号'}</label>)}
+        {!!editor.textReview.items.length&&<button disabled={!editor.textReview.selected.length||busy} onClick={editor.acceptText}>加入遮挡草稿</button>}
+        <button onClick={editor.dismissText}>关闭文字候选</button></div>}</>}
     {privacy&&(detect||faces.length>0)&&<><button className="secondary small" disabled={busy||!editor.ready||detecting||editor.conflict}
       aria-pressed={editor.pickFaces} onClick={()=>{editor.setPreview(false);editor.setPickFaces(!editor.pickFaces);if(!editor.pickFaces&&!faces.length)detect?.();}}>点选人脸遮挡</button>
       {editor.pickFaces&&<p role="status">{detecting?'正在本机检测人脸…':faceError||(!faces.length?'未找到可选人脸，可手动画框。':'点击画面上的人脸框。遗漏的人脸可手动画框。')}</p>}</>}

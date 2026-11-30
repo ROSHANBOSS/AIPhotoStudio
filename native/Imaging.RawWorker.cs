@@ -8,6 +8,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
 namespace AIPhotoStudio
@@ -45,6 +46,7 @@ namespace AIPhotoStudio
         [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] private static extern void libraw_set_output_bps(IntPtr p,int value);
         [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] private static extern void libraw_set_output_color(IntPtr p,int value);
         [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] private static extern void libraw_set_no_auto_bright(IntPtr p,int value);
+        [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] private static extern void libraw_set_bright(IntPtr p,float value);
         [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] private static extern void libraw_set_adjust_maximum_thr(IntPtr p,float value);
         [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] private static extern void libraw_set_gamma(IntPtr p,int index,float value);
         [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] private static extern void libraw_set_highlight(IntPtr p,int value);
@@ -262,7 +264,7 @@ namespace AIPhotoStudio
             }
             metadata["sensorSamples"]=(long)w*h;metadata["distinctSensorCodes"]=count;metadata["minSensorCode"]=min;metadata["maxSensorCode"]=max;
         }
-        private static void WritePixels(IntPtr image,int stride,int left,int top,int sourceWidth,int sourceHeight,int width,int height,double gain,Stream output)
+        private static void WritePixels(IntPtr firstPixel,int channels,int stride,int left,int top,int sourceWidth,int sourceHeight,int width,int height,double gain,Stream output)
         {
             var table=new ushort[65536];
             for(int i=0;i<table.Length;i++)
@@ -270,45 +272,66 @@ namespace AIPhotoStudio
                 double x=Math.Min(1,i*gain/(8*65535.0));
                 table[i]=(ushort)Math.Round(65535*(x<=.0031308?12.92*x:1.055*Math.Pow(x,1/2.4)-.055));
             }
-            IntPtr pixels=IntPtr.Add(image,checked(16+(top*stride+left)*6));
-            var row=new short[sourceWidth*3];var packed=new ushort[width*4];var bytes=new byte[width*8];
+            int rowBytes=checked(stride*channels*2);
+            IntPtr pixels=IntPtr.Add(firstPixel,checked((top*stride+left)*channels*2));
+            var row=new short[sourceWidth*channels];var packed=new ushort[width*4];var bytes=new byte[width*8];
             if(width==sourceWidth&&height==sourceHeight)
             {
                 for(int y=0;y<height;y++)
                 {
-                    Marshal.Copy(IntPtr.Add(pixels,checked(y*stride*6)),row,0,row.Length);
+                    Marshal.Copy(IntPtr.Add(pixels,checked(y*rowBytes)),row,0,row.Length);
                     for(int x=0;x<width;x++)
                     {
-                        int src=x*3,dst=x*4;packed[dst]=table[(ushort)row[src]];packed[dst+1]=table[(ushort)row[src+1]];
+                        int src=x*channels,dst=x*4;packed[dst]=table[(ushort)row[src]];packed[dst+1]=table[(ushort)row[src+1]];
                         packed[dst+2]=table[(ushort)row[src+2]];packed[dst+3]=65535;
                     }
                     Buffer.BlockCopy(packed,0,bytes,0,bytes.Length);output.Write(bytes,0,bytes.Length);
                 }
                 return;
             }
-            var sums=new long[width*3];var bounds=new int[width+1];
+            var bounds=new int[width+1];
             for(int x=0;x<=width;x++)bounds[x]=(int)((long)x*sourceWidth/width);
-            for(int y=0;y<height;y++)
-            {
-                int first=(int)((long)y*sourceHeight/height),end=(int)((long)(y+1)*sourceHeight/height);
-                Array.Clear(sums,0,sums.Length);
-                for(int sy=first;sy<end;sy++)
-                {
-                    Marshal.Copy(IntPtr.Add(pixels,checked(sy*stride*6)),row,0,row.Length);
-                    for(int x=0;x<width;x++)
+            int lanes=(long)sourceWidth*sourceHeight>=24000000?Math.Min(3,Math.Max(1,Environment.ProcessorCount-1)):1;
+            int stripe=Math.Max(1,Math.Min(16,131072/Math.Max(1,width*8)));
+            var workers=new Action<int,int,int>[lanes];
+            var blocks=new byte[lanes][];
+            for(int lane=0;lane<lanes;lane++){
+                var sourceRow=lane==0?row:new short[row.Length];
+                var packedRow=lane==0?packed:new ushort[packed.Length];
+                var sums=new long[width*3];
+                workers[lane]=(from,to,index)=>{
+                    for(int y=from;y<to;y++)
                     {
-                        int j=x*3;
-                        for(int i=bounds[x]*3;i<bounds[x+1]*3;i+=3)
-                        {sums[j]+=(ushort)row[i];sums[j+1]+=(ushort)row[i+1];sums[j+2]+=(ushort)row[i+2];}
+                        int first=(int)((long)y*sourceHeight/height),end=(int)((long)(y+1)*sourceHeight/height);
+                        Array.Clear(sums,0,sums.Length);
+                        for(int sy=first;sy<end;sy++)
+                        {
+                            Marshal.Copy(IntPtr.Add(pixels,checked(sy*rowBytes)),sourceRow,0,sourceRow.Length);
+                            for(int x=0;x<width;x++)
+                            {
+                                int j=x*3,limit=bounds[x+1]*channels;
+                                long red=0,green=0,blue=0;
+                                for(int i=bounds[x]*channels;i<limit;i+=channels)
+                                {red+=(ushort)sourceRow[i];green+=(ushort)sourceRow[i+1];blue+=(ushort)sourceRow[i+2];}
+                                sums[j]+=red;sums[j+1]+=green;sums[j+2]+=blue;
+                            }
+                        }
+                        for(int x=0;x<width;x++)
+                        {
+                            long n=(long)(end-first)*(bounds[x+1]-bounds[x]);int j=x*4,k=x*3;
+                            packedRow[j]=table[(int)((sums[k]+n/2)/n)];packedRow[j+1]=table[(int)((sums[k+1]+n/2)/n)];
+                            packedRow[j+2]=table[(int)((sums[k+2]+n/2)/n)];packedRow[j+3]=65535;
+                        }
+                        Buffer.BlockCopy(packedRow,0,blocks[index],(y-from)*bytes.Length,bytes.Length);
                     }
-                }
-                for(int x=0;x<width;x++)
-                {
-                    long n=(long)(end-first)*(bounds[x+1]-bounds[x]);int j=x*4,k=x*3;
-                    packed[j]=table[(int)((sums[k]+n/2)/n)];packed[j+1]=table[(int)((sums[k+1]+n/2)/n)];
-                    packed[j+2]=table[(int)((sums[k+2]+n/2)/n)];packed[j+3]=65535;
-                }
-                Buffer.BlockCopy(packed,0,bytes,0,bytes.Length);output.Write(bytes,0,bytes.Length);
+                };
+                blocks[lane]=new byte[stripe*bytes.Length];
+            }
+            for(int start=0;start<height;start+=stripe*lanes){
+                int active=Math.Min(lanes,(height-start+stripe-1)/stripe);
+                Action<int> render=i=>workers[i](start+i*stripe,Math.Min(height,start+(i+1)*stripe),i);
+                if(active==1)render(0);else Parallel.For(0,active,render);
+                for(int i=0;i<active;i++)output.Write(blocks[i],0,Math.Min(stripe,height-start-i*stripe)*bytes.Length);
             }
         }
         private static void Run(string command,string path,int edge,int selected,Stream output)
@@ -331,7 +354,8 @@ namespace AIPhotoStudio
                 if(command=="poster")
                 {
                     int count=0;
-                    if(selected==0 && (bool)m["cameraModeVerified"] && (int)m["orientation"]==1 && libraw_unpack_thumb(p)==0)
+                    int orientation=(int)m["orientation"];
+                    if(selected==0 && (bool)m["cameraModeVerified"] && (orientation==1||orientation>=5) && libraw_unpack_thumb(p)==0)
                     {
                         int error;image=libraw_dcraw_make_mem_thumb(p,out error);
                         if(error==0&&image!=IntPtr.Zero&&Int(image,0)==1)
@@ -356,6 +380,7 @@ namespace AIPhotoStudio
                 // Use the as-shot WB from the file, preserve its unclipped channel scale and leave rotation to the common renderer.
                 Marshal.WriteInt32(p,Params+152,(string)m["whiteBalanceSource"]=="as-shot"?1:0);Marshal.WriteInt32(p,Params+212,0);
                 libraw_set_demosaic(p,3);libraw_set_highlight(p,1);libraw_set_output_color(p,1);libraw_set_no_auto_bright(p,1);
+                libraw_set_bright(p,1);
                 libraw_set_adjust_maximum_thr(p,0);libraw_set_output_bps(p,16);libraw_set_gamma(p,0,1);libraw_set_gamma(p,1,1);
                 Check(libraw_dcraw_process(p),"去马赛克与色彩转换");
                 double min=1;
@@ -367,13 +392,22 @@ namespace AIPhotoStudio
                 }
                 double gain=(ext=="DNG"?Math.Pow(2,(double)m["baselineExposure"]):1)/min;
                 if(gain>8.0001)throw new NotSupportedException("照片白平衡需要超过三档高光余量。");
-                int code;image=libraw_dcraw_make_mem_image(p,out code);Check(code,"生成整幅 16 位图像");
-                if(image==IntPtr.Zero||Int(image,0)!=2||Short(image,8)!=3||Short(image,10)!=16)
-                    throw new InvalidDataException("解码器未返回三通道 16 位位图。");
-                int w=Short(image,6),h=Short(image,4);Dimensions(w,h);
-                if(w!=(int)m["activeWidth"]||h!=(int)m["activeHeight"]||Int(image,12)!=(long)w*h*6)
-                    throw new InvalidDataException("整幅输出与有效感光尺寸不一致。");
-                libraw_close(p);p=IntPtr.Zero;
+                // With gamma (1,1), bright=1, highlights preserved and rotation disabled,
+                // LibRaw 0.22.3's copy_mem_image maps every RGB16 code to itself. For the
+                // verified overview modes, reduce its developed four-channel rows directly.
+                int w=(int)m["activeWidth"],h=(int)m["activeHeight"];Dimensions(w,h);
+                int profile=(bool)m["cameraModeVerified"]?Convert.ToInt32(m["referenceSampleId"]):0;
+                bool direct=edge>0&&(profile==5284||profile==1371)&&Int(p,Id+340)==3&&Int(p,Sizes+32)==0&&
+                    Short(p,Sizes+6)==w&&Short(p,Sizes+4)==h&&Short(p,Sizes+14)==w&&Short(p,Sizes+12)==h;
+                IntPtr pixels=Marshal.ReadIntPtr(p);int channels=4;
+                if(!direct||pixels==IntPtr.Zero){
+                    int code;image=libraw_dcraw_make_mem_image(p,out code);Check(code,"生成整幅 16 位图像");
+                    if(image==IntPtr.Zero||Int(image,0)!=2||Short(image,8)!=3||Short(image,10)!=16)
+                        throw new InvalidDataException("解码器未返回三通道 16 位位图。");
+                    if(Short(image,6)!=w||Short(image,4)!=h||Int(image,12)!=(long)w*h*6)
+                        throw new InvalidDataException("整幅输出与有效感光尺寸不一致。");
+                    libraw_close(p);p=IntPtr.Zero;pixels=IntPtr.Add(image,16);channels=3;
+                }
                 int cw=(int)m["storedWidth"],ch=(int)m["storedHeight"];
                 int left=ext=="DNG"?(int)m["insetLeft"]-(int)m["leftMargin"]:0,top=ext=="DNG"?(int)m["insetTop"]-(int)m["topMargin"]:0;
                 double scale=edge==0?1:Math.Min(1,(double)edge/Math.Max(cw,ch));
@@ -382,10 +416,11 @@ namespace AIPhotoStudio
                 m["outputWidth"]=ow;m["outputHeight"]=oh;m["asShotDisplayGain"]=gain;m["sensorDevelopMs"]=sensorClock.ElapsedMilliseconds;
                 bool detail=command=="previewDetail"&&(long)cw*ch>=24000000&&(long)cw*ch<=60000000&&ow<cw;
                 if(command=="previewDetail")m["detailFollows"]=detail;
-                Header(output,m);WritePixels(image,w,left,top,cw,ch,ow,oh,gain,output);
+                m["directOverviewRows"]=channels==4;
+                Header(output,m);WritePixels(pixels,channels,w,left,top,cw,ch,ow,oh,gain,output);
                 if(detail){
                     output.Flush();
-                    WritePixels(image,w,left,top,cw,ch,cw,ch,gain,output);
+                    WritePixels(pixels,channels,w,left,top,cw,ch,cw,ch,gain,output);
                 }
             }
             finally{if(image!=IntPtr.Zero)libraw_dcraw_clear_mem(image);if(p!=IntPtr.Zero)libraw_close(p);}

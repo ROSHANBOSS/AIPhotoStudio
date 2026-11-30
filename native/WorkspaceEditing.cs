@@ -61,6 +61,7 @@ namespace AIPhotoStudio
                         case "removePhoto": case "restorePhoto":
                             SetLibraryMembership(method, args); break;
                         case "setPhotoNote": SetPhotoNote(args); break;
+                        case "createVersion": case "renameVersion": EditVersion(method,args); break;
                         case "favorite":
                             Fields(args, "id", "value");
                             string favoriteId = TextArg(args, "id", 100);

@@ -168,6 +168,7 @@ namespace AIPhotoStudio
             if(!set.Exists(slot))return false;
             var strokes=set.Strokes(slot);
             var layer=slot>0?set.Layer(slot):null;
+            if(layer!=null&&layer.combination!=null)return CombinationPreview(set,slot,width,height,true).Any(b=>b>0);
             if(layer!=null&&layer.geometry!=null)
             {
                 var gradient=new GradientField(layer.kind,layer.geometry,width,height);
@@ -191,6 +192,7 @@ namespace AIPhotoStudio
             internal readonly int W,H; internal readonly float[] Mask,WarpMask,Protect,Dx,Dy;
             internal readonly float[] GradientScale;
             internal readonly double Step; private readonly double imageW,imageH;
+            internal readonly Int32Rect ActivePixels;
             internal int Bytes {get{return Mask.Length*sizeof(float)*(4+(WarpMask==Mask?0:1)+(GradientScale==null?0:1));}}
             internal Grid(int w,int h,Stroke[] strokes,CancellationToken cancel=default(CancellationToken),byte[] alpha=null,byte[] guard=null,bool gradientCorrections=false)
             {
@@ -214,6 +216,20 @@ namespace AIPhotoStudio
                 if(guard!=null)
                     for(int y=0;y<H;y++)for(int x=0;x<W;x++)
                         Protect[y*W+x]=(float)(1-SamplePrediction(guard,(x*Step+.5)/w,(y*Step+.5)/h));
+                int left=W,right=-1,top=H,bottom=-1;
+                for(int y=0;y<H;y++)
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    for(int x=0;x<W;x++)if(Mask[y*W+x]!=0){
+                        left=Math.Min(left,x);right=Math.Max(right,x);top=Math.Min(top,y);bottom=y;
+                    }
+                }
+                if(right>=0){
+                    // One grid cell on every side includes all bilinear interpolation support.
+                    int x0=Math.Max(0,(int)Math.Floor((left-1)*Step)),y0=Math.Max(0,(int)Math.Floor((top-1)*Step));
+                    int x1=Math.Min(w,(int)Math.Ceiling((right+1)*Step)+1),y1=Math.Min(h,(int)Math.Ceiling((bottom+1)*Step)+1);
+                    ActivePixels=new Int32Rect(x0,y0,Math.Max(0,x1-x0),Math.Max(0,y1-y0));
+                }
             }
             private void Raster(Stroke s,bool updateWarpMask,CancellationToken cancel)
             {
@@ -251,7 +267,7 @@ namespace AIPhotoStudio
                 for(int y=minY;y<=maxY;y++)for(int x=minX;x<=maxX;x++)
                 {
                     int j=y*W+x;float a=weights[j];if(a==0)continue;
-                    if(edge!=null&&!edge.Plane.Contains((x*Step+.5)/imageW,(y*Step+.5)/imageH))continue;
+                    if(edge!=null){a*=(float)edge.Plane.Weight((x*Step+.5)/imageW,(y*Step+.5)/imageH);if(a==0)continue;}
                     if(GradientScale!=null)GradientScale[j]*=1-a;
                     switch(s.kind)
                     {
@@ -315,7 +331,8 @@ namespace AIPhotoStudio
             bool hasColor=strength>0&&(ev!=0||sat!=0||smooth!=0||shadows!=0||highlights!=0||temperature!=0);
             bool hasWarp=warp!=0&&strokes.Any(s=>s.kind=="warp"&&s.strength>0);
             if(strokes.Any(s=>IsRepair(s.kind)&&s.strength>0))source=SpotHealing.Apply(source,strokes,cancel);
-            bool analytic=gradient!=null||range!=null;
+            bool combined=set!=null&&slot>0&&set.Layer(slot).combination!=null;
+            bool analytic=gradient!=null||range!=null||combined;
             if((!analytic&&(slot==0||set.Layer(slot).alpha==null)&&!strokes.Any(s=>(s.kind=="paint"||s.kind=="maskPaint")&&s.strength>0)) ||
                 (!hasColor&&!hasWarp))return source;
             // The local tone sliders use the same linear-luminance curve as their global counterparts.
@@ -325,38 +342,43 @@ namespace AIPhotoStudio
             int fullW=region==null?w:region.Width,fullH=region==null?h:region.Height;
             int originX=region==null?0:region.Area.X,originY=region==null?0:region.Area.Y;
             double shiftLimit=Math.Min(fullW,fullH)*.08;
-            var grid=analytic&&strokes.Length==0?null:set==null?new Grid(fullW,fullH,strokes,cancel):CoverageGrid(set,slot,fullW,fullH,cancel,analytic);
+            var grid=combined||analytic&&strokes.Length==0?null:set==null?new Grid(fullW,fullH,strokes,cancel):CoverageGrid(set,slot,fullW,fullH,cancel,analytic);
+            var composed=combined?OperandField(set,slot,fullW,fullH,cancel):null;
             var output=new WriteableBitmap(w,h,source.DpiX,source.DpiY,PixelFormats.Rgba64,null);
             double maxShift=hasWarp?Math.Min(shiftLimit,grid.Dy.Select(d=>Math.Abs((double)d)).Max()):0;
-            int halo=(int)Math.Ceiling(maxShift)+3,band=Math.Max(1,Math.Min(64,2097152/stride));
+            int halo=hasWarp?(int)Math.Ceiling(maxShift)+3:(smooth>0?1:0),band=Math.Max(1,Math.Min(64,2097152/stride));
             ushort[] dst=new ushort[checked(band*w*4)];
+            var input=new ushort[checked(Math.Min(h,band+2*halo)*w*4)];
+            var bounds=!analytic&&!hasWarp?grid.ActivePixels:new Int32Rect(originX,originY,w,h);
+            int firstX=Math.Max(0,bounds.X-originX),endX=Math.Min(w,bounds.X+bounds.Width-originX);
             var options=new ParallelOptions{CancellationToken=cancel,MaxDegreeOfParallelism=Math.Min(6,Environment.ProcessorCount)};
             var exposureTable=ExposureFor(ev);
             ushort[][] gains=temperature==0?null:new[]{ExposureFor(ev+.0085*temperature),exposureTable,ExposureFor(ev-.0085*temperature)};
             BitmapSource reference=null;
-            if(range!=null)
+            if(range!=null||combined&&UsesRangeOperand(set,slot))
             {
                 if(rangeReference==null||rangeReference.PixelWidth!=w||rangeReference.PixelHeight!=h)throw new InvalidDataException("取样原片的尺寸与编辑画布不一致。");
                 reference=rangeReference.Format==PixelFormats.Rgba64?rangeReference:new FormatConvertedBitmap(rangeReference,PixelFormats.Rgba64,null,0);
             }
-            ushort[] sample=range==null?null:new ushort[dst.Length];
+            ushort[] sample=reference==null?null:new ushort[dst.Length];
             for(int start=0;start<h;start+=band)
             {
                 cancel.ThrowIfCancellationRequested();
                 int n=Math.Min(band,h-start),top=Math.Max(0,start-halo),bottom=Math.Min(h,start+n+halo);
-                var input=new ushort[checked((bottom-top)*w*4)];
                 surface.CopyPixels(new Int32Rect(0,top,w,bottom-top),input,stride,0);
+                if(!hasWarp)Buffer.BlockCopy(input,(start-top)*stride,dst,0,n*stride);
                 if(reference!=null)reference.CopyPixels(new Int32Rect(0,start,w,n),sample,stride,0);
                 Parallel.For(0,n,options,ly=>
                 {
                     int y=start+ly;
+                    if(y+originY<bounds.Y||y+originY>=bounds.Y+bounds.Height)return;
                     var tonePixel=tone==null?null:new ushort[4];
-                    for(int x=0;x<w;x++)
+                    for(int x=firstX;x<endX;x++)
                     {
                         int o=(ly*w+x)*4,original=((y-top)*w+x)*4;
                         int gx=x+originX,gy=y+originY;
                         double unprotected=analytic?1:1-grid.At(grid.Protect,gx,gy);
-                        double mask=range!=null?CorrectedWeight(range.At(sample,o),grid,gx,gy):
+                        double mask=composed!=null?composed(gx,gy,sample,o):range!=null?CorrectedWeight(range.At(sample,o),grid,gx,gy):
                             gradient!=null?GradientWeight(gradient,grid,gx,gy):grid.At(grid.Mask,gx,gy)*unprotected;
                         int ix=x,iy=y,j=original;
                         if(hasWarp)
@@ -373,7 +395,6 @@ namespace AIPhotoStudio
                             double fx=sx-(int)sx,fy=sy-(int)sy;
                             for(int c=0;c<4;c++)dst[o+c]=(ushort)Math.Round(((1-fx)*input[j+c]+fx*input[k+c])*(1-fy)+((1-fx)*input[j2+c]+fx*input[k2+c])*fy);
                         }
-                        else Array.Copy(input,original,dst,o,4);
                         mask*=strength;
                         if(mask<=.00001)continue;
                         double l=.2126*dst[o]+.7152*dst[o+1]+.0722*dst[o+2];

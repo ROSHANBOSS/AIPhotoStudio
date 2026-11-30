@@ -9,6 +9,9 @@ namespace AIPhotoStudio
         public int index {get;set;}
         public int? bodyIndex {get;set;}
         public int? faceIndex {get;set;}
+        public int? maskSlot {get;set;}
+        public string maskId {get;set;}
+        public BodyBox manualBox {get;set;}
     }
 
     internal static class PhotoPeople
@@ -48,7 +51,15 @@ namespace AIPhotoStudio
 
         internal static PhotoPerson[] Describe(IDictionary<string,double> values,BodySubjectInfo[] body,BodySubjectInfo[] portrait)
         {
-            return Describe(body.Length==0?null:BodyAssets.ResolveScene(values),portrait.Length==0?null:PortraitAssets.Resolve(values));
+            var people=Describe(body.Length==0?null:BodyAssets.ResolveScene(values),portrait.Length==0?null:PortraitAssets.Resolve(values)).ToList();
+            if(values!=null&&LocalEdits.Hash(values)!=null)
+                foreach(var l in LocalEdits.ViewportMask(values).layers.Where(l=>l.manualFace)){
+                    var g=l.geometry;
+                    double x=Math.Max(0,g.x-g.dx),y=Math.Max(0,g.y-g.dy);
+                    people.Add(new PhotoPerson{index=people.Count,maskSlot=l.slot,maskId=l.id,
+                        manualBox=new BodyBox{x=x,y=y,w=Math.Min(1,g.x+g.dx)-x,h=Math.Min(1,g.y+g.dy)-y}});
+                }
+            return people.ToArray();
         }
 
         internal static PhotoPerson[] Describe(BodyScene body,PortraitScene portrait)
@@ -81,6 +92,7 @@ namespace AIPhotoStudio
             analysis["bodyPersonIndex"]=person==null?-1:person.bodyIndex??-1;
             analysis["faceIndex"]=person==null?-1:person.faceIndex??-1;
             analysis["subjectNumber"]=index+1;
+            analysis["manualFaceSlot"]=person==null?-1:person.maskSlot??-1;
             analysis["allowLegacyFace"]=people.Length==0;
         }
     }

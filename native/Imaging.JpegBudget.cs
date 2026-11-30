@@ -56,8 +56,14 @@ namespace AIPhotoStudio
         {
             cancel.ThrowIfCancellationRequested();
             encoder.Frames.Add(frame);
-            try{encoder.Save(cancel.CanBeCanceled?(Stream)new ExportStream(target,cancel):target);}
-            catch{cancel.ThrowIfCancellationRequested();throw;}
+            // WIC may replace disk-full or disconnection errors with WINCODEC_ERR_STREAMWRITE.
+            var wrapped=cancel.CanBeCanceled||target is FileStream?new ExportStream(target,cancel):null;
+            try{encoder.Save(wrapped==null?target:wrapped);}
+            catch{
+                cancel.ThrowIfCancellationRequested();
+                if(wrapped!=null&&wrapped.WriteFailure!=null)System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(wrapped.WriteFailure).Throw();
+                throw;
+            }
         }
 
         private static long JpegLength(BitmapFrame frame,int quality,CancellationToken cancel)

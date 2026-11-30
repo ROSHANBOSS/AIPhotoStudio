@@ -181,7 +181,13 @@ namespace AIPhotoStudio
                 lock(CameraLock)
                 {
                     if(--job.Readers==0&&!job.Complete)
-                        job.Idle=new Timer(AbandonCameraPreview,job,250,Timeout.Infinite);
+                    {
+                        string active=Volatile.Read(ref detailSelection);
+                        // A new gesture on the same photo can reuse this flight.
+                        // A photo already left by the user releases its worker immediately.
+                        int grace=active!=null&&!String.Equals(active,job.Input.Path,StringComparison.OrdinalIgnoreCase)?0:250;
+                        job.Idle=new Timer(AbandonCameraPreview,job,grace,Timeout.Infinite);
+                    }
                 }
             }
         }
@@ -195,7 +201,8 @@ namespace AIPhotoStudio
             int sw=source.PixelWidth,sh=source.PixelHeight;
             if(w==sw&&h==sh)return source;
             var result=new WriteableBitmap(w,h,96,96,PixelFormats.Rgba64,null);
-            var row=new ushort[sw*4];var dst=new ushort[w*4];var sums=new double[w*3];var linear=CameraLinear.Value;
+            int bandRows=Math.Max(1,Math.Min(sh,1048576/(sw*8))),bandStart=-1,bandEnd=-1;
+            var rows=new ushort[sw*4*bandRows];var dst=new ushort[w*4];var sums=new double[w*3];var linear=CameraLinear.Value;
             var first=new int[w];var end=new int[w];var weights=new double[w][];
             for(int x=0;x<w;x++)
             {
@@ -210,16 +217,20 @@ namespace AIPhotoStudio
                 long top=(long)y*sh,bottom=top+sh;
                 for(int sy=(int)(top/h);sy<(bottom+h-1)/h;sy++)
                 {
-                    source.CopyPixels(new Int32Rect(0,sy,sw,1),row,sw*8,0);
+                    if(sy<bandStart||sy>=bandEnd){
+                        bandStart=sy;bandEnd=Math.Min(sh,sy+bandRows);
+                        source.CopyPixels(new Int32Rect(0,sy,sw,bandEnd-sy),rows,sw*8,0);
+                    }
+                    int rowOffset=(sy-bandStart)*sw*4;
                     double wy=(Math.Min(bottom,(long)(sy+1)*h)-Math.Max(top,(long)sy*h))/(double)sh;
                     for(int x=0;x<w;x++)
                     {
                         var wx=weights[x];int outIndex=x*3;
                         for(int sx=first[x];sx<end[x];sx++)
                         {
-                            int z=sx*4;double factor=wx[sx-first[x]]*wy;
-                            sums[outIndex]+=linear[row[z]]*factor;sums[outIndex+1]+=linear[row[z+1]]*factor;
-                            sums[outIndex+2]+=linear[row[z+2]]*factor;
+                            int z=rowOffset+sx*4;double factor=wx[sx-first[x]]*wy;
+                            sums[outIndex]+=linear[rows[z]]*factor;sums[outIndex+1]+=linear[rows[z+1]]*factor;
+                            sums[outIndex+2]+=linear[rows[z+2]]*factor;
                         }
                     }
                 }

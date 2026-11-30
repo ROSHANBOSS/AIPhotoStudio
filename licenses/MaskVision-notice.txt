@@ -1,7 +1,7 @@
 Google MediaPipe Selfie Multiclass Segmentation 256 x 256 float32, revision 1
 Copyright Google LLC. Licensed under the Apache License, Version 2.0.
-The original model weights are distributed unmodified. The license accompanies
-this file in MediaPipe-Apache-2.0.txt. Inference uses the bundled MediaPipe
+The original model weights are an optional separate download from Google.
+The license accompanies this file in MediaPipe-Apache-2.0.txt. Inference uses the bundled MediaPipe
 Tasks Vision runtime. No images or masks are sent to a service.
 
 Model: https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/1/selfie_multiclass_256x256.tflite

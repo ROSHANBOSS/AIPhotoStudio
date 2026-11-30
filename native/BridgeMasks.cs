@@ -66,15 +66,39 @@ namespace AIPhotoStudio
             LocalEdits.ValidateSource(set,work.PathFor(TextOf(args,"id")));
             var masks=new List<object>();
             if(set.primaryName!=null)masks.Add(new {slot=0,name=set.primaryName,kind="brush"});
-            foreach(var layer in set.layers)masks.Add(new {slot=layer.slot,name=layer.name,kind=layer.kind,person=layer.person});
+            foreach(var layer in set.layers)masks.Add(new {slot=layer.slot,name=layer.name,kind=layer.kind,person=layer.person,manualFace=layer.manualFace,
+                combination=layer.combination==null?null:new {first=LocalEdits.OperandSlot(set,layer.combination.first),
+                    second=LocalEdits.OperandSlot(set,layer.combination.second),operation=layer.combination.operation}});
             if(args.ContainsKey("summary")&&Object.Equals(args["summary"],true))return new {masks=masks,hasPrimaryStrokes=set.primary.Length>0};
             int slot=MaskSlot(args);
             bool structure=args.ContainsKey("structure")&&Object.Equals(args["structure"],true);
             if(structure)slot=0;
             else if(!set.Exists(slot))slot=set.primaryName!=null?0:set.layers.Select(l=>l.slot).DefaultIfEmpty(-1).First();
             var strokes=slot<0?new LocalEdits.Stroke[0]:set.Strokes(slot);
-            return new {masks=masks,slot=slot,strokes=strokes,alpha=slot>0?set.Layer(slot).alpha:null,guard=slot>0?set.Layer(slot).guard:null,
+            string alpha=slot>0?set.Layer(slot).alpha:null;
+            if(slot>0&&set.Layer(slot).combination!=null)alpha=CombinedOverlay(TextOf(args,"id"),set,slot,false);
+            return new {masks=masks,slot=slot,strokes=strokes,alpha=alpha,guard=slot>0?set.Layer(slot).guard:null,
                 geometry=slot>0?set.Layer(slot).geometry:null,range=slot>0?set.Layer(slot).range:null,structure=set.primary};
+        }
+
+        private string CombinedOverlay(string id,LocalEdits.MaskSet set,int slot,bool strokes)
+        {
+            var info=work.CopyPhotoInfo(id);
+            return Convert.ToBase64String(LocalEdits.CombinationPreview(set,slot,Convert.ToInt32(info["width"]),Convert.ToInt32(info["height"]),strokes));
+        }
+        private LocalEdits.MaskLayer ReadCombination(Dictionary<string,object> args,LocalEdits.MaskSet set)
+        {
+            if(!args.ContainsKey("first")||!args.ContainsKey("second"))throw new ArgumentException("请选择两块不同的蒙版及组合方式。");
+            return LocalEdits.Combine(set,MaskSlot(args,"first"),MaskSlot(args,"second"),TextOf(args,"mode"),
+                Object.Equals(args.ContainsKey("editing")?args["editing"]:null,true)?MaskSlot(args):-1);
+        }
+        private object PreviewComposition(Dictionary<string,object> args)
+        {
+            Selected(args);string id=TextOf(args,"id");
+            var set=LocalEdits.ReadSet(work.ValuesFor(id));
+            LocalEdits.ValidateSource(set,work.PathFor(id));
+            var layer=ReadCombination(args,set);
+            return new {alpha=CombinedOverlay(id,set,layer.slot,true)};
         }
 
         private async Task<Dictionary<string,object>> PlanSelectedMask(Dictionary<string,object> args,Dictionary<string,double> values,
@@ -82,6 +106,36 @@ namespace AIPhotoStudio
         {
             string text=TextOf(args,"text"),scope=TextOf(args,"scope");
             int slot=MaskSlot(args);
+            // A deictic region must already be selected and have visible coverage.
+            // Only strip an outside-area constraint after binding the edit to this mask.
+            if(Regex.IsMatch(text,@"^(?:请)?(?:只|仅)?(?:提亮|调亮)(?:这里|此处|这块选区|当前蒙版)(?:一点点?)?(?:[，,；;]\s*(?:(?:外面|窗外|背景|其他区域|其余地方|那里)(?:别变|别动|不变)|不要动其他区域))?[。！]?$")){
+                var masks=LocalEdits.ReadSet(values);
+                if(!masks.Exists(slot)||!LocalEdits.HasPaint(values,width,height,slot))
+                    throw new InvalidOperationException("请先画出并保存要提亮的选区，再发送这条指令。");
+                if(!String.IsNullOrEmpty(scope)&&scope!="all"&&scope!=(slot==0?"手绘局部":"独立蒙版"))
+                    throw new InvalidOperationException("请选择对应的蒙版调整范围。");
+                string key=LocalEdits.ToneKey(slot,"exposure");
+                if(locks.Contains(key))throw new InvalidOperationException("所选蒙版的曝光已锁定。");
+                double next=Math.Min(Imaging.Controls.First(c=>c.key==key).max,Math.Round(values[key]+.25,2));
+                if(next==values[key])throw new InvalidOperationException("此次没有可用的局部曝光变化。");
+                return new Dictionary<string,object>{{"label","当前蒙版 · 局部提亮"},{"message","仅调整当前蒙版覆盖的像素，请在预览中核对边缘。"},{"values",new Dictionary<string,double>{{key,next}}}};
+            }
+            var scopedPeople=ScopedPeoplePlan.Try(text,scope,values,locks,analysis,history);
+            if(scopedPeople!=null)return scopedPeople;
+            object selectedFace;
+            if(analysis.ContainsKey("subjectNumber")&&Convert.ToInt32(analysis["subjectNumber"])==0&&
+                Regex.IsMatch(text,"(?:脸|面部).{0,6}(?:提亮|亮一)|提亮.{0,6}(?:脸|面部)"))
+                throw new InvalidOperationException("先点选要提亮的人脸，再发送这条指令。");
+            if(analysis.TryGetValue("manualFaceSlot",out selectedFace)&&(int)selectedFace>=1&&Regex.IsMatch(text,"脸|亮肤")){
+                if(!Regex.IsMatch(text,@"^(?:请)?(?:把|让)?(?:他|她|这位人物|这个人|选中人物)?的?(?:脸部?|面部)(?:稍微|稍|轻微)?(?:提亮|亮一点|亮一些)(?:一点点?|一些)?[。！]?$|^(?:请)?(?:稍微)?提亮(?:他|她|选中人物)?的?(?:脸部?|面部)(?:一点)?[。！]?$"))
+                    throw new InvalidOperationException("手选人脸支持局部提亮。五官调整需要先定位关键点。");
+                if(scope!=""&&scope!="all"&&scope!="独立蒙版")throw new InvalidOperationException("请选择独立蒙版或全部参数范围。");
+                string key=LocalEdits.ToneKey((int)selectedFace,"exposure");
+                if(locks.Contains(key))throw new InvalidOperationException("所选人脸的这项调整已锁定或要求保留。");
+                var limit=Imaging.Controls.First(c=>c.key==key);
+                double next=Math.Min(limit.max,Math.Round(values[key]+.25,2));
+                return new Dictionary<string,object>{{"label","手选人脸 · 提亮"},{"message","已按所选人脸生成预览，确认后写入历史。"},{"values",new Dictionary<string,double>{{key,next}}}};
+            }
             bool namedScope=scope=="独立蒙版";
             var set=LocalEdits.ReadSet(values);
             var layer=slot>0&&set.Exists(slot)?set.Layer(slot):null;
@@ -265,7 +319,17 @@ namespace AIPhotoStudio
             bool newRange=operation=="add"&&LocalEdits.RangeKind(requestedKind);
             int slot=newGradient||newRange?0:MaskSlot(args);string label;
             var reset=new Dictionary<string,double>();
-            if(newGradient||operation=="gradient")
+            if(operation=="manualFace"){
+                var g=LocalEdits.ReadGradient("radial",args["geometry"]);
+                if(g.invert)throw new ArgumentException("手选人脸需要未反向的径向选区。");
+                var layer=set.ShapeLayer("radial","手选人脸",true,0);
+                layer.geometry=g;layer.manualFace=true;slot=layer.slot;label="手动补选人脸";
+            }
+            else if(operation=="combine"){
+                var combo=ReadCombination(args,set);
+                slot=combo.slot;label="组合蒙版 · "+combo.name;
+            }
+            else if(newGradient||operation=="gradient")
             {
                 object raw;
                 if(!args.TryGetValue("geometry",out raw))throw new ArgumentException("请在照片上画出渐变。");
@@ -342,6 +406,9 @@ namespace AIPhotoStudio
                 }
                 else if(operation=="remove")
                 {
+                    var target=set.IdFor(slot);
+                    if(set.layers.Any(l=>l.combination!=null&&(l.combination.first==target||l.combination.second==target)))
+                        throw new InvalidOperationException("请先更换或移除引用此选区的组合蒙版。");
                     var keys=LocalEdits.ToneNames.Select(key=>LocalEdits.ToneKey(slot,key)).ToList();
                     keys.Add(LocalEdits.ToneKey(slot,"strength"));
                     if(slot>0)keys.Add(LocalEdits.ToneKey(slot,"backgroundOutput"));

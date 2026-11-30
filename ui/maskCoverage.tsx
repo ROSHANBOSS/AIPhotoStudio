@@ -30,9 +30,10 @@ export function addMaskSegment(grid:MaskCoverage, weights:Float32Array, stroke:B
     const t=length?Math.max(0,Math.min(1,(px*dx+py*dy)/length)):0;
     const ax=px-t*dx, ay=py-t*dy, distance=ax*ax+ay*ay;
     if(distance>=r2)continue;
-    if(edge&&!edge((x*step+.5)/imageWidth,(y*step+.5)/imageHeight))continue;
+    const opacity=edge?edge((x*step+.5)/imageWidth,(y*step+.5)/imageHeight):1;
+    if(!opacity)continue;
     const fall=Math.min(1,(1-Math.sqrt(distance/r2))*3);
-    weights[index]=Math.max(weights[index],fall*fall*(3-2*fall)*stroke.strength);
+    weights[index]=Math.max(weights[index],fall*fall*(3-2*fall)*stroke.strength*opacity);
   }
 }
 

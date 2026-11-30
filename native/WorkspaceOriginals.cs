@@ -123,7 +123,7 @@ namespace AIPhotoStudio
                     db.Run("UPDATE photos SET identity=NULL WHERE id=?", record.Id);
                 }
             }
-            return db.Rows(SourceColumns + "WHERE p.path_key=? AND p.identity IS NULL ORDER BY p.rowid", key)
+            return db.Rows(SourceColumns + "WHERE p.path_key=? AND p.identity IS NULL AND "+PrimaryOriginal+" ORDER BY p.rowid", key)
                 .Select(SourceFrom).Where(r => r.Hash == digest).Select(r => r.Id).FirstOrDefault();
         }
 

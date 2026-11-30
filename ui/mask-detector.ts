@@ -20,6 +20,18 @@ function getDetector(){
   return detector;
 }
 
+// Read the three category planes while the MediaPipe callback owns the masks.
+export async function loadFaceSkinReader(){
+  const model=await getDetector();
+  return (tile:HTMLCanvasElement,read:(skin:Float32Array,hair:Float32Array,clothes:Float32Array,width:number,height:number)=>void)=>{
+    model.segment(tile,result=>{
+      const planes=result.confidenceMasks;
+      if(planes?.length!==6)throw Error('模型没有返回完整的六类人像选区。');
+      read(planes[3].getAsFloat32Array(),planes[1].getAsFloat32Array(),planes[4].getAsFloat32Array(),planes[3].width,planes[3].height);
+    });
+  };
+}
+
 export async function detectMask(url:string,category:Category,box?:MaskBox|null):Promise<string>{
   const image=new Image();image.src=url;
   await image.decode();

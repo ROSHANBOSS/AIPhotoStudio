@@ -112,13 +112,14 @@ namespace AIPhotoStudio
             }
             dib.Position=0;
         }
-        internal void Copy()
+        internal DataObject AsDataObject()
         {
             var data=new DataObject();
             data.SetData("PNG",false,png);
             data.SetData(DataFormats.GetFormat(17).Name,false,dib);
-            Clipboard.SetDataObject(data,true,5,80);
+            return data;
         }
+        internal void Copy(){Clipboard.SetDataObject(AsDataObject(),true,5,80);}
         public void Dispose(){png.Dispose();dib.Dispose();}
     }
 

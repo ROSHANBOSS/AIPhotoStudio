@@ -235,7 +235,7 @@ namespace AIPhotoStudio
             catch (Exception ex)
             {
                 if (kind == "HEIC" && (ex is NotSupportedException || ex is IOException || ex is COMException || ex is FileFormatException))
-                    throw new NotSupportedException("当前 Windows HEIF/HEVC 解码器无法打开该照片。", ex);
+                    throw new NotSupportedException("当前 Windows HEIF/HEVC 解码器无法打开该照片。可以从手机另存为 JPEG 或 TIFF，保留 HEIC 原片。", ex);
                 throw;
             }
             int frames = decoder.Frames.Count;

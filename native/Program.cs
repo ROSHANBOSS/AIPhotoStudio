@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
@@ -11,7 +12,8 @@ namespace AIPhotoStudio
 {
     internal static class Program
     {
-        internal const string Version = "0.5.0";
+        internal static string RegistryRoot;
+        internal const string Version = "0.5.1-dev.5";
 #if STABLE
         internal const string Channel = "stable";
 #else
@@ -26,15 +28,32 @@ namespace AIPhotoStudio
 #if STABLE
             dataRoot = Path.Combine(dataRoot, "0.5");
 #endif
-            if (args.Length == 2 && args[0] == "--data-root" && Path.IsPathRooted(args[1])) dataRoot = Path.GetFullPath(args[1]);
-            else if (args.Length != 0) { MessageBox.Show("使用 AIPhotoStudio.exe [--data-root 绝对目录] 启动。\nUsage: AIPhotoStudio.exe [--data-root absolute-directory]"); return 2; }
             try
             {
-                using (var workspace = new StudioWorkspace(StudioWorkspace.ChannelDirectory(dataRoot, Channel)))
-                using (var window = new StudioWindow(workspace, dataRoot))
-                {
-                    Application.Run(window);
-                    return window.StartupFailed ? 1 : 0;
+                int index=0;
+                if(args.Length>=2&&args[0]=="--data-root"&&Path.IsPathRooted(args[1])){dataRoot=Path.GetFullPath(args[1]);index=2;}
+                RegistryRoot=dataRoot;
+                if(args.Length>=index+2&&args[index]=="--registry-root"&&Path.IsPathRooted(args[index+1])){RegistryRoot=Path.GetFullPath(args[index+1]);index+=2;}
+                if(StudioWorkspace.IncompleteLibrary(dataRoot)||File.Exists(Path.Combine(dataRoot,"recovery-point.json")))
+                    throw new IOException("请选择已校验的图库目录，或在“图库与空间”中恢复备份。\nChoose a verified library or restore a backup in Library & storage.");
+                string photo=args.Length==index+1?Path.GetFullPath(args[index]):null;
+                if(args.Length!=index&&(photo==null||!ExplorerOpen.ValidPath(photo)))
+                    throw new ArgumentException("使用 AIPhotoStudio.exe [--data-root 绝对目录] [照片文件] 启动。\nUsage: AIPhotoStudio.exe [--data-root absolute-directory] [photo]");
+                string scope=ExplorerOpen.Scope(dataRoot)+"-library",registry=ExplorerOpen.Scope(RegistryRoot)+"-recent";
+                if(photo!=null&&index==0&&ExplorerOpen.Forward(registry,photo,false))return 0;
+                bool first;
+                using(var instance=new Mutex(true,@"Local\"+scope,out first)){
+                    if(!first){
+                        if(ExplorerOpen.Forward(scope,photo,true))return 0;
+                        throw new IOException("已有窗口未响应，请稍后重试。\nThe existing window is busy. Please try again.");
+                    }
+                    using (var workspace = new StudioWorkspace(StudioWorkspace.ChannelDirectory(dataRoot, Channel)))
+                    using (var window = new StudioWindow(workspace, dataRoot))
+                    {
+                        window.ConfigureExplorer(scope,registry,photo);
+                        Application.Run(window);
+                        return window.StartupFailed ? 1 : 0;
+                    }
                 }
             }
             catch (Exception ex)
@@ -52,11 +71,42 @@ namespace AIPhotoStudio
         private readonly StudioBridge bridge;
         private readonly string userData;
         private bool closing;
+        private string closeTicket;
+        private bool closeApproved;
+        internal void ConfigureExplorer(string scope,string registry,string photo)
+        {
+            if(!ExplorerOpen.SetProp(Handle,scope,new IntPtr(1))||!ExplorerOpen.SetProp(Handle,registry,new IntPtr(1)))
+                throw new IOException("无法注册本机窗口。\nCould not register the local window.");
+            bridge.QueueExplorerFile(photo);
+        }
+        protected override void WndProc(ref Message message)
+        {
+            if(message.Msg==ExplorerOpen.CopyData&&message.LParam!=IntPtr.Zero&&bridge!=null&&!closing){
+                string file=ExplorerOpen.Read(message.LParam);
+                if(file!=null){
+                    if(file.Length>0)bridge.QueueExplorerFile(file);
+                    if(WindowState==FormWindowState.Minimized)WindowState=FormWindowState.Normal;
+                    Activate();
+                    if(view.CoreWebView2!=null&&view.CoreWebView2.Source==Home)
+                        view.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new Event('aiphotoExplorerOpen'))");
+                    message.Result=new IntPtr(1);return;
+                }
+            }
+            base.WndProc(ref message);
+        }
+        internal void DraftCloseResult(string ticket,bool allow)
+        {
+            if(ticket==null||ticket!=closeTicket)return;
+            closeTicket=null;
+            if(allow){closeApproved=true;BeginInvoke((Action)Close);}
+            else {Activate();view.Focus();}
+        }
         private bool english;
         internal void ApplyLanguage(bool useEnglish)
         {
             english=useEnglish;
-            Text="AIPhotoStudio"+(Program.Channel=="development"?(english?" · Development":" · 开发版"):"");
+            Text="AIPhotoStudio"+(Program.Channel=="development"?(english?" · Development":" · 开发版"):
+                Program.Version.Contains("-")?(english?" · Public preview":" · 公开预览版"):"");
         }
         internal bool StartupFailed { get; private set; }
 
@@ -88,7 +138,16 @@ namespace AIPhotoStudio
                     Close();
                 }
             };
-            FormClosing += delegate { closing = true; bridge.Stop(); };
+            FormClosing += async delegate(object sender,FormClosingEventArgs e) {
+                if(closeApproved||view.CoreWebView2==null||view.CoreWebView2.Source!=Home){closing=true;bridge.Stop();return;}
+                e.Cancel=true;
+                if(closeTicket!=null)return;
+                string ticket=closeTicket=Guid.NewGuid().ToString("N");
+                try{
+                    string hooked=await view.CoreWebView2.ExecuteScriptAsync("typeof window.aiphotoCloseDrafts==='function'&&(window.aiphotoCloseDrafts('"+ticket+"'),true)");
+                    if(hooked!="true")DraftCloseResult(ticket,true);
+                }catch{closeTicket=null;if(!IsDisposed){closeApproved=true;BeginInvoke((Action)Close);}}
+            };
         }
 
         private async Task InitializeView()

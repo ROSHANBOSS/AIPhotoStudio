@@ -3,6 +3,9 @@ import React, {useEffect, useRef, useState} from 'react';
 import {Control, PhotoDocument, Plan, Values, displayValue, groupControls, groupName} from './model';
 import {Icon} from './icons';
 import {IconButton} from './widgets';
+import {usePeople} from './people';
+import {needsFaceTarget} from './english-commands';
+import {PersonSearchControls} from './person-search';
 
 export type ChatItem = {id: string; who: 'user' | 'assistant'; text: string};
 export type StagedPlan = Plan & {groups:string[][]; selected:Values};
@@ -45,8 +48,10 @@ export function AiPanel({controls, doc, chat, pending, generating, busy, provide
   const bottom = useRef<HTMLDivElement>(null);
   const textInput = useRef<HTMLTextAreaElement>(null);
   const local = !provider || /本地指令|本地规则|offline|local rules/i.test(provider);
+  const subjects=usePeople();
+  const needsTarget=needsFaceTarget(draft)&&!subjects?.active?.face&&!subjects?.active?.manual;
   const canSend = !!doc && !!draft.trim() && !busy && !generating && !pending;
-  const submit = () => { if (!canSend) return; send(draft.trim(), scope); setDraft(''); };
+  const submit = () => { if (!canSend||needsTarget) return; send(draft.trim(), scope); setDraft(''); };
   useEffect(()=>{ bottom.current?.scrollIntoView({block:'nearest'}); },[chat, pending?.requestId, generating]);
   useEffect(()=>{ setDraft(''); setScope('all'); },[doc?.photoId]);
   return <div className="ai-panel">
@@ -75,11 +80,13 @@ export function AiPanel({controls, doc, chat, pending, generating, busy, provide
       <div ref={bottom}/>
     </div>
     <div className="ai-compose">
+      {needsTarget&&<div role="status"><p>先点选要提亮的人脸，再发送这条指令。</p>
+        <PersonSearchControls disabled={!doc||busy||generating}/></div>}
       <label className="scope-row"><span>调整范围</span><select aria-label="AI 调整范围" value={scope} onChange={e=>setScope(e.target.value)} disabled={generating || !doc}>
         <option value="all">全部参数</option>{groupControls(controls).map(([g])=><option key={g} value={g}>{groupName(g)}</option>)}</select></label>
       <div className="compose-box"><textarea ref={textInput} aria-label="修图指令" placeholder={doc?'描述你想要的调整…':'先导入一张照片'} maxLength={3000} disabled={!doc || busy} value={draft} onChange={e=>setDraft(e.target.value)}
         onKeyDown={e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault(); submit();}}}/>
-        <div><small>{local?'本地规则':'服务 · '+provider}</small><button className="send-button" aria-label="发送修图指令" title="发送修图指令（Ctrl+Enter）" disabled={!canSend} onClick={submit}><Icon name="send" size={14}/></button></div>
+        <div><small>{local?'本地规则':'服务 · '+provider}</small><button className="send-button" aria-label="发送修图指令" title="发送修图指令（Ctrl+Enter）" disabled={!canSend||needsTarget} onClick={submit}><Icon name="send" size={14}/></button></div>
       </div>
     </div>
   </div>;

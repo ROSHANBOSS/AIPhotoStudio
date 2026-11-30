@@ -13,7 +13,21 @@ namespace AIPhotoStudio
     internal sealed partial class StudioBridge
     {
         private readonly SemaphoreSlim viewportSlot=new SemaphoreSlim(1);
-        private readonly CancellationTokenSource[] viewportJobs=new CancellationTokenSource[4];
+        private readonly CancellationTokenSource[] viewportJobs=new CancellationTokenSource[6];
+        private async Task<object> VersionOverview(Dictionary<string,object> args)
+        {
+            var photo=work.SetPhotoAt(args);
+            await renderSlots.WaitAsync(closing.Token);
+            try{return await Task.Run<object>(delegate{
+                var geometry=FrameGeometry.ForFile(photo.Path,photo.Values);
+                var rendered=Imaging.Render(photo.Path,photo.Values,800,closing.Token);
+                var frame=EncodeFrame(rendered,false,closing.Token);
+                frame["fullWidth"]=geometry.Width;frame["fullHeight"]=geometry.Height;
+                frame["geometry"]=String.Join(",",FrameGeometry.Keys.Select(k=>photo.Values.ContainsKey(k)?photo.Values[k].ToString("R",CultureInfo.InvariantCulture):"0"));
+                work.CheckSetPhoto(photo.Id,photo.Revision);
+                return frame;
+            });}finally{renderSlots.Release();}
+        }
         private string fullViewKey;
         private BitmapSource fullView;
         private Imaging.CameraViewport cameraView;
@@ -59,11 +73,13 @@ namespace AIPhotoStudio
             bool source=args.ContainsKey("sourceView")&&args["sourceView"] is bool&&(bool)args["sourceView"];
             bool reviewing=original&&source&&args.ContainsKey("reviewSource");
             int bypass=original?-1:BypassedMask(args);
-            var values=reviewing?work.SetPhotoAt(args).Values:work.PreviewValues(id,revision,null,false);
+            string panel=TextOf(args,"versionPanel");
+            bool comparing=panel=="left"||panel=="right";
+            var values=reviewing||comparing?work.SetPhotoAt(args).Values:work.PreviewValues(id,revision,null,false);
             values=LocalEdits.PreviewWithoutMask(values,bypass);
             if(original)values=FrameGeometry.NeutralValues(values,!source);
             else if(source)values=FrameGeometry.SourceValues(values);
-            int lane=reviewing?(TextOf(args,"reviewPanel")=="adjacent"?3:2):(original?1:0);
+            int lane=comparing?(panel=="left"?4:5):reviewing?(TextOf(args,"reviewPanel")=="adjacent"?3:2):(original?1:0);
             var job=CancellationTokenSource.CreateLinkedTokenSource(closing.Token);
             lock(selectedPreviews)
             {
@@ -146,7 +162,7 @@ namespace AIPhotoStudio
                             return encoded;
                         }
                     },token).ConfigureAwait(false);
-                    if(reviewing)work.CheckSetPhoto(id,revision);else work.VerifyPreviewRevision(id,revision);
+                    if(reviewing||comparing)work.CheckSetPhoto(id,revision);else work.VerifyPreviewRevision(id,revision);
                     return response;
                 }
                 finally {viewportSlot.Release();}

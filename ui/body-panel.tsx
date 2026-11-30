@@ -3,6 +3,7 @@ import {BodyPerson, Snapshot, invoke, messageOf} from './model';
 import {decodeBodyInput, detectBody} from './body-detector';
 import {PeopleChoices,usePeople} from './people';
 import {PersonSearchControls} from './person-search';
+import {VisionModelStatus} from './vision-model';
 
 type BodyProps = {
   people:BodyPerson[]; selected?:number; disabled:boolean;searching:boolean;
@@ -11,6 +12,7 @@ type BodyProps = {
 
 export function BodyPanel({photoId, revision, people, selected, disabled, searching, onSaved, onAuto}:BodyProps) {
   const [busy, setBusy]=useState(false);
+  const [modelReady,setModelReady]=useState(false);
   const [feedback, setFeedback]=useState('');
   const [unlocated,setUnlocated]=useState<{id:string;faces:number[]}>({id:'',faces:[]});
   const current=useRef({photoId,revision});
@@ -50,10 +52,11 @@ export function BodyPanel({photoId, revision, people, selected, disabled, search
   else if(bodyCount===1)status=subject?'已定位当前人物的身体。':'已识别身体。选择人物即可调整。';
   else if(people.length)status='此照片中已定位的身体均已忽略。';
   return <div className="body-detection">
+    <VisionModelStatus body onReady={setModelReady}/>
     <div className="body-actions">
-      <button type="button" onClick={()=>void recognize(true)} disabled={disabled||busy||searching||(people.length>0&&!subject?.available.length)}>自动美型预览</button>
-      <button type="button" onClick={()=>void recognize()} disabled={disabled||busy||searching}>{busy?'正在识别…':people.length?'重新识别人体':'识别人物'}</button>
-      <button type="button" title="从原图提取更多细节，适合远景和大合照" onClick={()=>void recognize(false,true)} disabled={disabled||busy||searching}>精细识别</button>
+      <button type="button" onClick={()=>void recognize(true)} disabled={disabled||busy||searching||(!subject&&!modelReady)||(people.length>0&&!subject?.available.length)}>自动美型预览</button>
+      <button type="button" onClick={()=>void recognize()} disabled={disabled||busy||searching||!modelReady}>{busy?'正在识别…':people.length?'重新识别人体':'识别人物'}</button>
+      <button type="button" title="从原图提取更多细节，适合远景和大合照" onClick={()=>void recognize(false,true)} disabled={disabled||busy||searching||!modelReady}>精细识别</button>
       <PersonSearchControls disabled={disabled||busy}/>
     </div>
     <p role="status" aria-live="polite">{feedback||status}</p>

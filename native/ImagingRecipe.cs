@@ -166,6 +166,38 @@ namespace AIPhotoStudio
         }
         internal static double EncodeBounded(double linear) { return Lookup(Encoded, linear); }
 
+        // A gain-only adjustment is separable. Preserve the renderer's exact 16-bit
+        // transfer and rounding while sharing tables for equal gains and recent edits.
+        private static readonly List<KeyValuePair<double,ushort[]>> gainTables=new List<KeyValuePair<double,ushort[]>>();
+        private static ushort[] GainTable(double gain)
+        {
+            lock(gainTables)
+            {
+                int found=gainTables.FindIndex(item=>item.Key==gain);
+                if(found>=0)return gainTables[found].Value;
+            }
+            var table=new ushort[65536];
+            for(int i=0;i<table.Length;i++)table[i]=U16(EncodeBounded(Linear[i]*gain));
+            lock(gainTables)
+            {
+                gainTables.Insert(0,new KeyValuePair<double,ushort[]>(gain,table));
+                if(gainTables.Count>6)gainTables.RemoveAt(6);
+            }
+            return table;
+        }
+        internal Action<ushort[],int,int> CpuColorPass(int pixels)
+        {
+            if(pixels<65536||!IndependentChannels||!primaryAdjust||curvesAdjust)return Apply;
+            var red=GainTable(gains[0]);
+            var green=gains[1]==gains[0]?red:GainTable(gains[1]);
+            var blue=gains[2]==gains[0]?red:gains[2]==gains[1]?green:GainTable(gains[2]);
+            return (rgba,start,end)=>{
+                for(int p=start;p<end;p+=4){
+                    rgba[p]=red[rgba[p]];rgba[p+1]=green[rgba[p+1]];rgba[p+2]=blue[rgba[p+2]];
+                }
+            };
+        }
+
         private double ToneAt(double y)
         {
             double level = ToEncoded(y);

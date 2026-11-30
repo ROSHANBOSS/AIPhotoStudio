@@ -14,9 +14,19 @@ namespace AIPhotoStudio
     {
         internal sealed class ExportSettings
         {
-            internal string Format,Matte;
+            internal string Format,Matte,ProfileId;
             internal ExportCanvas Canvas;
             internal int LongEdge,Quality,MaxBytes,MinEdge,MeasuredBytes;
+            internal Dictionary<string,object> Record()
+            {
+                var options=new Dictionary<string,object>{{"format",Format??"jpeg"},{"longEdge",LongEdge},{"quality",Quality}};
+                if(Format=="jpeg"){options["matte"]=Matte;options["maxBytes"]=MaxBytes;}
+                if(Canvas!=null){
+                    options["layout"]=Canvas.Pad?"pad":"crop";options["outputWidth"]=Canvas.Width;options["outputHeight"]=Canvas.Height;
+                    options["positionX"]=Canvas.X;options["positionY"]=Canvas.Y;options["background"]=Canvas.Background;
+                }
+                return options;
+            }
             internal string Extension { get { return Format=="png"?".png":Format=="tiff"?".tif":".jpg"; } }
             internal string Filter { get {
                 if(Format=="png")return "16 位 PNG|*.png";
@@ -45,7 +55,7 @@ namespace AIPhotoStudio
                 string matte=TextOf(args,"matte");
                 if(String.IsNullOrEmpty(matte))matte="#ffffff";
                 if(!System.Text.RegularExpressions.Regex.IsMatch(matte,@"\A#[0-9A-Fa-f]{6}\z"))throw new ArgumentException("JPEG 底色须为六位 RGB 颜色。");
-                return new ExportSettings{Format=format,LongEdge=ReadInteger(args,"longEdge",0,0,65535),Quality=ReadInteger(args,"quality",95,1,100),
+                return new ExportSettings{Format=format,ProfileId=TextOf(args,"profileId"),LongEdge=ReadInteger(args,"longEdge",0,0,65535),Quality=ReadInteger(args,"quality",95,1,100),
                     MaxBytes=format=="jpeg"?ReadInteger(args,"maxBytes",0,0,500000000):0,MinEdge=format=="jpeg"?ReadInteger(args,"minEdge",0,0,65535):0,
                     MeasuredBytes=format=="jpeg"?ReadInteger(args,"measuredBytes",0,0,500000000):0,Matte=matte,Canvas=ExportCanvas.Read(args)};
             }
@@ -94,6 +104,7 @@ namespace AIPhotoStudio
             using (var dialog = new SaveFileDialog
             {
                 Title = L("另存修图成品","Save edited photo as"), Filter = L(settings.Filter,settings.EnglishFilter),DefaultExt=settings.Format==null?"":settings.Extension.TrimStart('.'),
+                InitialDirectory=work.LastOutputDirectory(),
                 FileName = Path.GetFileNameWithoutExtension(path) + L("-编辑","-edited"), AddExtension = true, OverwritePrompt = false
             })
             {
@@ -103,15 +114,19 @@ namespace AIPhotoStudio
                     if(!settings.Accepts(target))throw new ArgumentException("文件后缀与所选导出格式不一致，请重新选择文件名。");
                     path=work.PathFor(id);
                     var values=revision.HasValue?work.PreviewValues(id,revision.Value,null,true):work.ValuesFor(id);
-                    var detail=await Task.Run(()=>Imaging.WriteOutput(path,target,()=>Imaging.ShareCanvas(path,values,settings,closing.Token),closing.Token,
+                    ExportMeasure detail;
+                    try{detail=await Task.Run(()=>Imaging.WriteOutput(path,target,()=>Imaging.ShareCanvas(path,values,settings,closing.Token),closing.Token,
                         settings.Canvas==null?settings.LongEdge:0,settings.Quality,null,"srgb",null,f=>{
                             if(revision.HasValue)work.VerifyPreviewRevision(id,revision.Value);
                             work.EnsureNoPrivacyDraft(id);
                         },
-                        settings.MaxBytes,settings.Canvas==null?settings.MinEdge:0,settings.Matte,settings.MeasuredBytes));
-                    work.StoreSingleExport(id,values,target,detail);
+                        settings.MaxBytes,settings.Canvas==null?settings.MinEdge:0,settings.Matte,settings.MeasuredBytes));}
+                    catch(OperationCanceledException){throw;}
+                    catch(Exception ex){throw new IOException(ExportError(ex));}
                     details.Add(detail);
                     output.Add(target);
+                    try{work.StoreSingleExport(id,values,target,detail);work.RememberOutput(id,target,settings);}
+                    catch(Exception){return new {count=1,paths=output,files=details,errors=new[]{L("成品已写入，上次导出记录未能保存。","The file was written, but its export history could not be saved.")}};}
                 }
             }
             return new {count=output.Count,paths=output,errors=new string[0],files=details};
@@ -170,6 +185,7 @@ namespace AIPhotoStudio
         internal object WriteBatch(BatchRun job,ExportSettings settings,string dir)
         {
             var outputs=new List<string>();var errors=new List<string>();var details=new List<ExportMeasure>();
+            var written=new HashSet<string>(StringComparer.Ordinal);
             var token=job.Stop.Token;
             lock(batchGate)job.Started=true;
             foreach (string id in job.Photos)
@@ -184,13 +200,14 @@ namespace AIPhotoStudio
                     var values=work.ValuesFor(id);
                     details.Add(Imaging.WriteOutput(path,target,()=>Imaging.Render(path,values,0,token),token,settings.LongEdge,settings.Quality,
                         null,"srgb",null,f=>work.EnsureNoPrivacyDraft(id),settings.MaxBytes,settings.MinEdge,settings.Matte));
-                    outputs.Add(target);
+                    outputs.Add(target);written.Add(id);
                 }
                 catch(OperationCanceledException){if(!token.IsCancellationRequested)throw;break;}
-                catch(Exception ex){errors.Add((path==null?id:Path.GetFileName(path))+" · "+LocalMessage(ex.GetBaseException().Message,"batchExport"));}
+                catch(Exception ex){errors.Add((path==null?id:Path.GetFileName(path))+" · "+ExportError(ex));}
                 lock(batchGate){job.Written=outputs.Count;job.Failed=errors.Count;}
             }
-            return new {count=outputs.Count,paths=outputs,files=details,errors=errors,cancelled=token.IsCancellationRequested,total=job.Photos.Length};
+            return new {count=outputs.Count,paths=outputs,files=details,errors=errors,retryIds=job.Photos.Where(id=>!written.Contains(id)).ToArray(),
+                cancelled=token.IsCancellationRequested,total=job.Photos.Length};
         }
 
         internal static string ChooseNewName(string dir,string stem,string ext)

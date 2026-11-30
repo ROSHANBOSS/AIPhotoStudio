@@ -1,0 +1,42 @@
+AI Photo Studio {{VERSION}} · Windows x64 · 公开预览版 / Public preview
+
+从 0.5.0 升级
+在旧版打开「图库 → 图库与空间 → 备份整库」，将 .aiplibrary 存在程序目录外。
+单独备份外部原片，关闭旧版。将新 ZIP 解压到另一个文件夹，沿用原 Windows 账户
+和图库位置（含原先的 --data-root 参数）。新版首次打开旧图库时会升级图库格式。
+回退到 0.5.0 时，请把升级前的备份恢复到新目录，再用旧版打开。
+
+第一次使用
+1. 在 Windows 中右键 ZIP 选「全部提取」，保留程序旁的 DLL 和所有子文件夹。
+2. 双击 AIPhotoStudio.exe，选择简体中文或 English。
+3. 点「打开示例」试修湖景；也可导入自己的照片。调整曝光后，点「导出照片」另存成品。
+4. 自动人脸、人体和语义蒙版按需安装 Google 模型。文件名、下载地址及校验值见同目录
+   MODEL-DOWNLOADS.txt。手动调色和 JPEG 导出可直接离线使用。
+
+Upgrading from 0.5.0
+In the old app, open Library → Library and storage → Back up library. Save the
+.aiplibrary outside the app folder and back up your external originals separately.
+Close the old app. Extract this release to a different folder, keeping the same
+Windows account and library location (including any --data-root argument).
+The first launch upgrades the old library format. To return to 0.5.0, restore
+the pre-upgrade backup to a separate folder and open that copy with the old app.
+
+Getting started
+1. Right-click the ZIP and select Extract All. Keep every file and folder together.
+2. Double-click AIPhotoStudio.exe and select your preferred language.
+3. Select Open sample to try the lake scene or import a photo. Adjust Exposure,
+   then select Export photo to save a new image.
+4. Manual editing works offline. For optional local face, body and segmentation
+   features, see MODEL-DOWNLOADS.txt for the upstream downloads and checksums.
+
+Windows x64, .NET Framework 4.8 and Microsoft Edge WebView2 Runtime.
+RAW decoding also requires the Visual C++ v14 x64 runtime. HEIC support depends on Windows codecs.
+First-party and third-party terms are in Notices/. RAW notices and source are in Raw/.
+Obtain written permission for commercial use outside the first-party license.
+
+本版下载与升级指南 / Download and upgrade guide
+https://github.com/ROSHANBOSS/AIPhotoStudio/blob/v{{VERSION}}/docs/portable.md
+中文图文教程
+https://github.com/ROSHANBOSS/AIPhotoStudio/blob/v{{VERSION}}/docs/quick-start.md
+Illustrated English guide
+https://github.com/ROSHANBOSS/AIPhotoStudio/blob/v{{VERSION}}/docs/quick-start.en.md

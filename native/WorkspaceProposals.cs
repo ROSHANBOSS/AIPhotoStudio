@@ -11,6 +11,7 @@ namespace AIPhotoStudio
         {
             internal string Photo, Request;
             internal long Revision;
+            internal bool PersonScoped;
             internal Dictionary<string,double> Values;
             internal string[][] Groups;
         }
@@ -42,6 +43,8 @@ namespace AIPhotoStudio
                 if (changes.Count==0) throw new InvalidOperationException("提案中的参数与当前照片相同。");
                 var offer=new AdjustmentOffer {
                     Photo=s.Id,Revision=s.Revision,Request=ProposalPrefix+Guid.NewGuid().ToString("N"),Values=changes,
+                    PersonScoped=args.ContainsKey("subjectIndex")&&Convert.ToInt32(args["subjectIndex"])>=0&&
+                        changes.Keys.Any(k=>PortraitControls.Index(k)>=0||BodyEdits.PersonIndex(k)>=0||LocalEdits.ExtraKey(k)),
                     Groups=changes.Keys.GroupBy(ChoiceFor).Select(group=>group.ToArray()).ToArray()
                 };
                 adjustmentOffers.RemoveAll(p=>p.Photo!=s.Id || p.Revision!=s.Revision);

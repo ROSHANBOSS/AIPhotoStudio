@@ -36,6 +36,8 @@ namespace AIPhotoStudio
             public Stroke[] strokes {get;set;}
             public GradientGeometry geometry {get;set;}
             public RangeSettings range {get;set;}
+            public MaskCombination combination {get;set;}
+            public bool manualFace {get;set;}
         }
         internal sealed class MaskSet
         {
@@ -47,6 +49,8 @@ namespace AIPhotoStudio
             public Stroke[] primary {get;set;}
             public List<MaskLayer> layers {get;set;}
             public AreaMark[] areas {get;set;}
+            public PhotoAnnotation[] annotations {get;set;}
+            internal bool HasAnnotations {get{return annotations!=null&&annotations.Length!=0;}}
             internal bool HasV6Edits {get{return areas!=null&&areas.Length>0||primary!=null&&primary.Any(UsesBrushV6)||
                 layers!=null&&layers.Any(l=>l!=null&&l.strokes!=null&&l.strokes.Any(UsesBrushV6));}}
             internal bool HasGradients {get{return layers.Any(l=>GradientKind(l.kind));}}
@@ -54,6 +58,8 @@ namespace AIPhotoStudio
             internal bool HasHandDetail {get{return layers.Any(l=>StudioFinish.HandDetail(l.kind));}}
             internal bool HasSampleRepair {get{return primary.Any(s=>s.kind=="sampleRepair");}}
             internal bool HasV7Edits {get{return primary!=null&&primary.Any(s=>s.kind=="redEye");}}
+            internal bool HasCombinations {get{return layers.Any(l=>l.kind=="combined");}}
+            internal bool HasV8Edits {get{return HasCombinations||primary.Any(UsesSoftEdge)||layers.Any(l=>l.manualFace||l.strokes.Any(UsesSoftEdge));}}
             internal bool Exists(int slot) {return slot==0?primaryName!=null:layers.Any(l=>l.slot==slot);}
             internal string IdFor(int slot) {return !Exists(slot)?null:slot==0?primaryId:Layer(slot).id;}
             internal MaskLayer Layer(int slot)
@@ -70,6 +76,7 @@ namespace AIPhotoStudio
             {
                 var copy=(MaskSet)MemberwiseClone();copy.CachedPath=null;
                 copy.primary=CopyStrokes(primary);
+                if(annotations!=null)copy.annotations=annotations.Select(a=>a.Copy()).ToArray();
                 if(areas!=null)copy.areas=areas.Select(m=>new AreaMark{kind=m.kind,radius=m.radius,
                     points=m.points.Select(p=>new Mark{x=p.x,y=p.y}).ToArray()}).ToArray();
                 copy.layers=new List<MaskLayer>(layers.Count);
@@ -78,6 +85,7 @@ namespace AIPhotoStudio
                     var shape=layer.geometry;var range=layer.range;var face=layer.faceSample;
                     copy.layers.Add(new MaskLayer{id=layer.id,slot=layer.slot,name=layer.name,kind=layer.kind,
                         alpha=layer.alpha,guard=layer.guard,person=layer.person,bodyScene=layer.bodyScene,strokes=CopyStrokes(layer.strokes),
+                        combination=layer.combination==null?null:layer.combination.Copy(),manualFace=layer.manualFace,
                         geometry=shape==null?null:new GradientGeometry{x=shape.x,y=shape.y,dx=shape.dx,dy=shape.dy,feather=shape.feather,invert=shape.invert},
                         range=range==null?null:new RangeSettings{red=range.red,green=range.green,blue=range.blue,low=range.low,high=range.high,tolerance=range.tolerance,feather=range.feather},
                         faceSample=face==null?null:new StudioFinish.FaceSample{x=face.x,y=face.y,rx=face.rx,ry=face.ry}});
@@ -122,7 +130,7 @@ namespace AIPhotoStudio
                 layer.alpha=alpha;
                 return layer;
             }
-            private MaskLayer ShapeLayer(string kind,string stem,bool creating,int selectedSlot)
+            internal MaskLayer ShapeLayer(string kind,string stem,bool creating,int selectedSlot)
             {
                 RequireEditable();
                 if(!creating)
@@ -172,10 +180,12 @@ namespace AIPhotoStudio
         }
         private static void ValidateSet(MaskSet set)
         {
-            if(set==null||set.version<1||set.version>7||set.sourceHash==null||set.sourceHash.Length!=44||
+            if(set==null||set.version<1||set.version>9||set.sourceHash==null||set.sourceHash.Length!=44||
                 Convert.FromBase64String(set.sourceHash).Length!=32||set.layers==null||set.layers.Count>MaxExtraMasks)
                 throw new InvalidDataException("独立蒙版资源或原片指纹无效。");
             Guid guid;
+            PhotoAnnotations.Check(set.annotations);
+            if(set.HasAnnotations&&set.version<9)throw new InvalidDataException("图片标注需要第 9 版资源。");
             var ids=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if(set.primaryName!=null)
             {
@@ -192,6 +202,8 @@ namespace AIPhotoStudio
                 if(layer==null||layer.slot<1||layer.slot>MaxExtraMasks||!slots.Add(layer.slot)||
                     !Guid.TryParseExact(layer.id,"N",out guid)||!ids.Add(layer.id))throw new InvalidDataException("蒙版编号无效或重复。");
                 layer.name=CheckedName(layer.name);
+                if(layer.manualFace&&(set.version<8||layer.kind!="radial"||layer.geometry==null||layer.geometry.invert))
+                    throw new InvalidDataException("手选人脸需要未反向的径向选区。");
                 bool predicted=StudioFinish.Predicted(layer.kind);
                 if(layer.kind=="skin")
                 {
@@ -214,7 +226,7 @@ namespace AIPhotoStudio
                     layer.range.Check(layer.kind);
                 }
                 else if(predicted)CheckPrediction(layer.alpha);
-                else if(layer.alpha!=null||layer.kind!="brush"&&!(set.version>=4&&StudioFinish.HandDetail(layer.kind)))
+                else if(layer.alpha!=null||layer.kind!="brush"&&layer.kind!="combined"&&!(set.version>=4&&StudioFinish.HandDetail(layer.kind)))
                     throw new InvalidDataException("不支持的蒙版来源。");
                 if(layer.person.HasValue)
                 {
@@ -229,6 +241,8 @@ namespace AIPhotoStudio
             }
             if(set.version<6&&set.HasV6Edits)throw new InvalidDataException("此选区需要第 6 版蒙版资源。");
             if(set.version<7&&set.HasV7Edits)throw new InvalidDataException("红眼标记需要第 7 版蒙版资源。");
+            CheckCombinations(set);
+            if(set.version<8&&set.HasV8Edits)throw new InvalidDataException("精细修边需要第 8 版蒙版资源。");
         }
         private static MaskSet Decode(byte[] bytes)
         {
@@ -299,15 +313,17 @@ namespace AIPhotoStudio
         {
             set.RequireEditable();
             if(set.sourceHash!=null&&set.sourceHash!=hash)throw new InvalidOperationException("照片已被替换，已有蒙版属于另一份原片。");
-            set.sourceHash=hash;set.version=set.HasV7Edits?7:set.HasV6Edits?6:set.HasSampleRepair?5:set.HasHandDetail?4:set.HasV3Layers?3:set.HasGradients?2:1;ValidateSet(set);
+            set.sourceHash=hash;set.version=set.HasAnnotations?9:set.HasV8Edits?8:set.HasV7Edits?7:set.HasV6Edits?6:set.HasSampleRepair?5:set.HasHandDetail?4:set.HasV3Layers?3:set.HasGradients?2:1;ValidateSet(set);
             return Store(Encoding.UTF8.GetBytes(MaskJson().Serialize(set)));
         }
-        internal static void ImportSet(byte[] bytes,string expected,int schema=13)
+        internal static void ImportSet(byte[] bytes,string expected,int schema=16)
         {
             if(bytes==null||bytes.Length>MaxMaskBytes||Digest(bytes)!=expected)
                 throw new InvalidDataException("随附的独立蒙版或指纹无效。");
             var set=Decode(bytes);
             if(set.sourceHash==null)throw new InvalidDataException("随附的独立蒙版缺少原片指纹。");
+            if(schema<16&&set.HasAnnotations)throw new InvalidDataException("图片标注需要第 16 版交换配方。");
+            if(schema<15&&set.HasV8Edits)throw new InvalidDataException("组合蒙版和手选人脸需要第 15 版交换配方。");
             if(schema<13&&set.HasV7Edits)throw new InvalidDataException("红眼标记需要第 13 版交换配方。");
             if(schema<12&&set.HasV6Edits)throw new InvalidDataException("此选区需要第 12 版交换配方。");
             if(schema<11&&set.HasSampleRepair)throw new InvalidDataException("取样修复需要第 11 版交换配方。");
@@ -325,7 +341,7 @@ namespace AIPhotoStudio
                 return Convert.ToBase64String(output.ToArray());
             }
         }
-        internal static void Unpack(string content,string expected,int schema=13)
+        internal static void Unpack(string content,string expected,int schema=16)
         {
             byte[] compressed=Convert.FromBase64String(content);
             using(var input=new GZipStream(new MemoryStream(compressed),CompressionMode.Decompress))
@@ -366,6 +382,7 @@ namespace AIPhotoStudio
         {
             if(Hash(values)==null)return true;
             var set=ReadOnlySet(values);
+            if(set.HasAnnotations)return false;
             if(Val(values,"local_smooth",0)!=0||values.Any(p=>p.Value!=0&&!StudioFinish.FabricGuard(p.Key)&&(StudioFinish.IsControl(p.Key)||StudioFinish.DetailControl(p.Key))))return false;
             return !set.primary.Any(s=>s.strength>0&&(IsRepair(s.kind)||s.kind=="warp"&&Val(values,"local_warp",100)!=0));
         }
@@ -375,7 +392,7 @@ namespace AIPhotoStudio
         }
         internal static bool SupportsNeighborhood(MaskSet set,IDictionary<string,double> values)
         {
-            return set==null||!set.HasV7Edits&&!set.primary.Any(s=>s.strength>0&&IsRepair(s.kind));
+            return set==null||!set.HasAnnotations&&!set.HasV7Edits&&!set.primary.Any(s=>s.strength>0&&IsRepair(s.kind));
         }
         internal static System.Windows.Int32Rect RequiredInput(MaskSet set,IDictionary<string,double> values,
             int width,int height,System.Windows.Int32Rect requested,CancellationToken cancel)

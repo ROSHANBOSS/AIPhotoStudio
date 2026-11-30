@@ -7,16 +7,10 @@ import ts from 'typescript';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 const compiler=path.join(root,'node_modules','@esbuild','win32-x64','esbuild.exe');
-const bundle=execFileSync(compiler,['ui/i18n-editing.ts','--bundle','--platform=node','--format=esm','--charset=utf8'],{cwd:root});
-const {strings,patterns}=await import('data:text/javascript;base64,'+bundle.toString('base64'));
-function english(source){
-  if(Object.hasOwn(strings,source))return strings[source];
-  for(const [regex,convert] of patterns){
-    const match=regex.exec(source);
-    if(match)return convert(...match.slice(1));
-  }
-  return source;
-}
+const bundle=execFileSync(compiler,['ui/locale.ts','--bundle','--platform=node','--format=esm','--charset=utf8'],{cwd:root});
+const {localize:english,applyLanguage}=await import('data:text/javascript;base64,'+bundle.toString('base64'));
+globalThis.document={documentElement:{}};
+applyLanguage('en');
 // Use the actual source labels for fixed controls and captions so a new panel
 // string cannot silently disappear from the English editor.
 const components=['advanced','adjusted','parameter-actions','widgets','white-balance','color-band','input-gamut','frame-marks','frame-page',

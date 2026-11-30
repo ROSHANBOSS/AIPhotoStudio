@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using System.Threading;
 
@@ -11,6 +12,7 @@ namespace AIPhotoStudio
         {
             private readonly Stream output;
             private readonly CancellationToken cancel;
+            internal Exception WriteFailure {get;private set;}
             internal ExportStream(Stream output,CancellationToken cancel){this.output=output;this.cancel=cancel;}
             public override bool CanRead {get{return output.CanRead;}}
             public override bool CanWrite {get{return output.CanWrite;}}
@@ -19,9 +21,21 @@ namespace AIPhotoStudio
             public override long Position {get{return output.Position;}set{output.Position=value;}}
             public override long Seek(long offset,SeekOrigin origin){return output.Seek(offset,origin);}
             public override int Read(byte[] buffer,int offset,int count){return output.Read(buffer,offset,count);}
-            public override void SetLength(long length){cancel.ThrowIfCancellationRequested();output.SetLength(length);}
-            public override void Write(byte[] buffer,int offset,int count){cancel.ThrowIfCancellationRequested();output.Write(buffer,offset,count);}
-            public override void Flush(){cancel.ThrowIfCancellationRequested();output.Flush();}
+            public override void SetLength(long length)
+            {
+                cancel.ThrowIfCancellationRequested();
+                try{output.SetLength(length);}catch(Exception e){WriteFailure=e;throw;}
+            }
+            public override void Write(byte[] buffer,int offset,int count)
+            {
+                cancel.ThrowIfCancellationRequested();
+                try{output.Write(buffer,offset,count);}catch(Exception e){WriteFailure=e;throw;}
+            }
+            public override void Flush()
+            {
+                cancel.ThrowIfCancellationRequested();
+                try{output.Flush();}catch(Exception e){WriteFailure=e;throw;}
+            }
         }
     }
 }

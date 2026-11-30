@@ -16,8 +16,11 @@ import {RelinkDialog} from './relink';
 import {CaptureIntake} from './capture';
 import {allCriteria,matchesCriteria} from './library-filters';
 import {LibraryStorage} from './library-storage';
+import {DraftList,PhotoVersions,receiveMedia,useMediaIntake,ExplorerIntake} from './library-workflow';
+import {useRecoverySchedule} from './library-recovery';
 import {CopyCompare} from './copy-compare';
 import {PhotoCanvas, ViewCommand, usePreview} from './preview';
+import {PinnedTools,FeedbackSummary} from './workspace-tools';
 import {useWhiteBalance,WhiteBalancePanel,WhitePoints} from './white-balance';
 import {ColorBandPanel,useColorBand} from './color-band';
 import {AiPanel, ChatItem, ProposalReview, StagedPlan} from './assistant';
@@ -28,6 +31,7 @@ import {BodyPanel} from './body-panel';
 import {AreaOverlay,AreaPanel,AreaTool,useAreaEditor} from './area-tools';
 import {PortraitPanel} from './portrait';
 import {PeopleBoxes,PeopleChoices,PeopleContext,usePhotoPeople} from './people';
+import {PeopleImpact} from './people-impact';
 import {PersonSearchContext,PersonSearchOverlay,usePersonSearch} from './person-search';
 import {frameChanges,frameLayout,frameValues} from './framing';
 import {useFrameDraft} from './frame-draft';
@@ -35,13 +39,16 @@ import {draftLabel,useEditingDrafts} from './editing-drafts';
 import {FramingOverlay,FramingPanel} from './framing-panel';
 import type {FrameTool} from './frame-marks';
 import {ExportDialog,ExportSettings} from './export-settings';
+import {CopyReview} from './share-review';
+import {AnnotationEditor} from './annotation-editor';
+import {CollageDialog} from './collage-dialog';
 import {mayHaveAlpha,PaperView,TransparencyControl} from './transparency';
 import {InputGamut} from './input-gamut';
 import {AdjustedPanel,AdjustmentTarget,ControlVisit,controlVisit} from './adjusted';
 
 type Mode = 'editor' | 'library';
 type Inspector = 'manual' | 'ai' | 'history' | 'local' | 'body' | AreaTool;
-type Dialog = 'removed' | 'batch' | 'sets' | 'relink' | 'capture' | 'preset' | 'keys' | 'recipe' | 'copyRecipe' | 'info' | 'projects' | 'exportResult' | 'exportSettings' | 'exportSaved' | null;
+type Dialog = 'removed' | 'batch' | 'sets' | 'relink' | 'capture' | 'preset' | 'keys' | 'recipe' | 'copyRecipe' | 'info' | 'projects' | 'exportResult' | 'exportSettings' | 'exportSaved' | 'copyShare' | 'annotations' | 'collage' | null;
 type StudioState = Snapshot & {languagePreference?:LanguagePreference;providerName?: string; importErrors?: unknown[];maskSlot?:number;draftIndex?:string[]};
 const noop = () => {};
 const empty: Photo[] = [];
@@ -66,14 +73,16 @@ function App() {
   const [mode, setMode] = useState<Mode>('editor');
   const [criteria,setCriteria]=useState(allCriteria);
   const [inspector, setInspector] = useState<Inspector>('manual');
+  const [histogramMode, setHistogramMode] = useState<'luma'|'rgb'>('luma');
   const [adjustedPhoto,setAdjustedPhoto]=useState('');
   const [visit,setVisit]=useState<ControlVisit>();
-  const [leftOpen, setLeftOpen] = useState(true);
+  const [leftOpen, setLeftOpen] = useState(()=>window.innerWidth>700);
   const [rightOpen, setRightOpen] = useState(true);
   const [stripOpen, setStripOpen] = useState(true);
   const [filter, setFilter] = useState<LibraryFilter>({kind: 'all'});
   const [query, setQuery] = useState('');
-  const [dialog, setDialog] = useState<Dialog|'libraryStorage'|'copies'>(null);
+  const [dialog, setDialog] = useState<Dialog|'libraryStorage'|'copies'|'draftList'|'versions'>(null);
+  const [resumeDraft,setResumeDraft]=useState('');
   const [privacyReview,setPrivacyReview]=useState('');
   const [watchingCapture,setWatchingCapture]=useState(false);
   const [relinkGeneration,setRelinkGeneration]=useState(0);
@@ -95,17 +104,20 @@ function App() {
   const planJob = useRef('');
   const intent = useRef(0);
   const [compare, setCompare] = useState(false);
+  const [feedback,setFeedback]=useState(false);
   const [clipping,setClipping]=useState(0);
   const [peek, setPeek] = useState(false);
   const [zoom, setZoom] = useState(100);
   const [showFaceBoxes,setShowFaceBoxes]=useState(true);
   const [faceSearchPhoto,setFaceSearchPhoto]=useState('');
   const [showPersonBoxes,setShowPersonBoxes]=useState(true);
+  const [showImpact,setShowImpact]=useState(true);
   const [viewCommand, setViewCommand] = useState<ViewCommand>({action:'fit', serial:0});
   const [copied, setCopied] = useState<Values|null>(null);
   const [result, setResult] = useState<ExportResult|null>(null);
   const [paperView,setPaperView]=useState<PaperView>('canvas');
   const [batchToken,setBatchToken]=useState<string>();
+  const [batchRetrySettings,setBatchRetrySettings]=useState<ExportSettings>();
   const [renderTarget,setRenderTarget]=useState({id:'',edge:768});
   const renderEdge=renderTarget.edge;
   const doc = state?.document || null;
@@ -121,6 +133,13 @@ function App() {
   const capabilities = state?.capabilities || {};
   const areaTool=mode==='editor'&&rightOpen&&(inspector==='privacy'||inspector==='guard')?inspector:null;
   const storedDrafts=useEditingDrafts(tell);
+  useRecoverySchedule(!!state?.explorerIntake);
+  useMediaIntake(!!state?.libraryTools&&!dialog&&!languageDialog,files=>{
+    if(!start('正在导入照片'))return;
+    const errors:string[]=[];
+    void receiveMedia(files,async next=>{await loadDrafts(next);adopt(next);setFilter({kind:'all'});setQuery('');setMode('editor');},error=>errors.push(error))
+      .finally(()=>{end();if(errors.length)tell(errors.join('\n'),true);});
+  });
   const areaEditor=useAreaEditor(photo?.id,doc?.revision??0,areaTool,storedDrafts.write);
   const pendingPrivacy=(ids?:string[])=>storedDrafts.privacy(ids)||areaEditor.pendingPrivacy(ids);
   const areaStatus=photo&&pendingPrivacy([photo.id])?'隐私遮挡待应用':areaEditor.dirty?'文字保护待应用':'';
@@ -134,8 +153,7 @@ function App() {
   const committedFrame=frameLayout(photo?.width??1,photo?.height??1,doc?.parameters);
   const showFrameResult=frameEditing&&frameResult;
   const currentFrame=showFrameResult?frameLayout(photo?.width??1,photo?.height??1,frameDraft):committedFrame;
-  const sourceToolsView=areaLocating || frameEditing&&!frameResult || committedFrame.active&&rightOpen&&(inspector==='local'||inspector==='body'||
-    inspector==='ai'&&!!(state?.portraitPeople?.length||state?.bodyPeople?.length));
+  const sourceToolsView=areaLocating || frameEditing&&!frameResult || committedFrame.active&&rightOpen&&(inspector==='local'||inspector==='body'||inspector==='ai');
   const displayPhoto=photo&&!sourceToolsView&&currentFrame.active?{...photo,width:currentFrame.width,height:currentFrame.height}:photo;
   const frameView=sourceToolsView?'source':currentFrame.active?'output':'default';
   const layoutKey=frameView==='output'?JSON.stringify(frameValues(showFrameResult?frameDraft:doc?.parameters)):'';
@@ -164,9 +182,9 @@ function App() {
     [inspector,faceMode,mode,photo?.id,faceSearchPhoto]);
   const segmentView=segmentMode&&inspector==='local'&&rightOpen&&segment.active;
   const subjects=usePhotoPeople(state,()=>{abandonTransient();setParam(null);local.cancelMask();});
-  const search=usePersonSearch(photo?.id,doc?.revision??0,mode==='editor'&&rightOpen&&(inspector==='body'||inspector==='local'&&faceMode),
+  const search=usePersonSearch(photo?.id,doc?.revision??0,mode==='editor'&&rightOpen&&(inspector==='ai'||inspector==='body'||inspector==='local'&&faceMode),
     (next,index)=>{if(adoptBody(next))subjects.focus(next,index);},()=>void manualPersonMask());
-  useEffect(()=>{if(search.active?.phase==='draw'){abandonTransient();setCompare(false);setPeek(false);}},[search.active?.phase]);
+  useEffect(()=>{if(search.active?.phase==='draw'||search.active?.phase==='manualDraw'){abandonTransient();setCompare(false);setPeek(false);}},[search.active?.phase]);
   const warpedHeal=region==='brush'&&(local.tool==='redEye'||isSpotRepair(local.tool)&&(doc?.parameters.local_warp??100)!==0&&local.strokes.some(s=>
     s.kind==='warp'&&s.strength>0&&s.points.length===2&&(s.points[0].x!==s.points[1].x||s.points[0].y!==s.points[1].y)));
   const healView=warpedHeal&&inspector==='local'&&rightOpen;
@@ -184,6 +202,8 @@ function App() {
   const groupRecipes = chosen.length && doc && state ? recipeValues(chosen,state.controls,doc,strength,additive) : undefined;
   const adjustment=pending?.action==='savePreset'?null:pending;
   const selectedProposal=adjustment&&Object.keys(adjustment.selected).length?adjustment.selected:undefined;
+  const personProposal=!!selectedProposal&&!!subjects.active&&Object.keys(selectedProposal).every(k=>
+    subjects.active?.face?.available.includes(k)||subjects.active?.manual&&k==='local_m'+subjects.active.manual.slot+'_exposure');
   const previewValues = showFrameResult&&frameDelta&&Object.keys(frameDelta).length?frameDelta:white.values || draft || selectedProposal || groupRecipes;
   const cutout=Array.from({length:7},(_,i)=>'local_m'+(i+1)+'_backgroundOutput').some(key=>(previewValues?.[key]??doc?.parameters[key])===1);
   const canvasId=mode==='editor'&&photo?.id===renderTarget.id?renderTarget.id:null;
@@ -194,7 +214,7 @@ function App() {
   const editedLayout=maskResource.some(Boolean)?layoutKey+'/mask/'+maskResource.join('/'):layoutKey;
   const edited = usePreview(canvasId, doc?.revision ?? 0, previewValues, false, renderEdge, localShapes,
     draft&&!busy?gesture.current:undefined,!!draft&&!!busy,local.slot,frameView,editedLayout,localGradient,neutralPick||picking?0:clipping,local.bypassSlot,
-    areaTool&&areaEditor.preview&&areaEditor.dirty?{areaTool,areas:areaEditor.marks}:undefined);
+    areaTool&&areaEditor.preview&&areaEditor.dirty?{areaTool,areas:areaEditor.marks}:undefined,histogramMode==='rgb');
   const original = usePreview((compare||peek)&&!frameEditing||neutralPick ? canvasId : null, doc?.revision ?? 0, undefined, true,renderEdge,undefined,undefined,false,0,frameView,layoutKey);
   const working = !!busy || !state;
   const editableControls=useMemo(()=>publicControls(state?.controls||[]),[state?.controls]);
@@ -216,7 +236,7 @@ function App() {
   const activeControls=useMemo(()=>editableControls.filter(c=>(!portraitControl(c)||(c.key.startsWith('portrait_p')?facePerson?.available.includes(c.key):faceSelected&&!subjects.all.length)) && (!c.key.startsWith('segment_')||segmentSaved) && (!c.key.startsWith('body_')||bodyPerson?.available.includes(c.key)))
     .map(c=>c.key===finishKey&&finishLabel?{...c,label:finishLabel}:c.key.startsWith('portrait_p')?{...c,label:c.label.replace(/^人脸 \d+ · /,'')}:
       c.group==='人体美型'&&bodyPerson&&bodyPerson.index>0?{...c,label:c.label.replace(/^人物 \d+ · /,'')}:c),[editableControls,facePerson,bodyPerson,faceSelected,subjects.all.length,finishKey,finishLabel,segmentSaved]);
-  const aiControls=activeControls.filter(c=>!c.key.startsWith('local_') || (c.key==='local_warp'?savedWarp:hasSavedPaint&&(maskLightKeys.includes(c.key)||local.slot===0&&c.key==='local_smooth')));
+  const aiControls=activeControls.filter(c=>!c.key.startsWith('local_') || subjects.active?.manual&&c.key==='local_m'+subjects.active.manual.slot+'_exposure' || (c.key==='local_warp'?savedWarp:hasSavedPaint&&(maskLightKeys.includes(c.key)||local.slot===0&&c.key==='local_smooth')));
   const lightTool=region==='brush'&&['paint','erase','hand'].includes(local.tool);
   const regionalControls=activeControls.filter(c=>faceMode?portraitControl(c):segmentMode?segmentKeys.includes(c.key)&&!segment.active:(local.slot===0&&c.key.startsWith('local_')&&c.group!=='独立蒙版'&&local.strokes.length>0&&(!lightTool||!maskLightKeys.includes(c.key))));
   const savedLocal=useMemo(()=>state?.controls.some(c=>c.group==='局部资源' && (doc?.parameters[c.key]??c.initial)!==c.initial),[state?.controls,doc?.parameters]);
@@ -227,7 +247,7 @@ function App() {
   function tell(text: string, error = false, restore?:{id:string;revision:number}) {
     window.clearTimeout(noticeTimer.current);
     setNotice({text, error, id:requestId(), restore});
-    noticeTimer.current = window.setTimeout(()=>setNotice(null), restore?12000:error?8500:4300);
+    if(!restore)noticeTimer.current = window.setTimeout(()=>setNotice(null), error?8500:4300);
   }
   function appendChat(id: string, who: ChatItem['who'], text: string) {
     const item={id:requestId(), who, text};
@@ -351,11 +371,16 @@ function App() {
       if(kind==='crop'){showInspector('manual');setFrameResult(false);crop.setOpen(true);}
       else if(kind==='privacy')openArea('privacy');
       else {showInspector('local');local.openRecovered(id,kind);}
+      const view=storedDrafts.viewFor(key);
+      if(view)setViewCommand(v=>({action:'resume',serial:v.serial+1,view,id}));
     }else if(kind==='crop')crop.discard(id);
     else if(kind==='privacy')areaEditor.discard(id);
     else local.discardRecovered(id,kind);
     storedDrafts.acknowledge(key);
   }
+  useEffect(()=>{
+    if(resumeDraft&&doc?.photoId===resumeDraft.split('/')[0]){handleRecovered(resumeDraft,true);setResumeDraft('');}
+  },[resumeDraft,doc?.photoId]);
   async function saveAreas(){
     if(!photo||!doc||!areaTool||!areaEditor.ready||!areaEditor.dirty)return;
     const next=await mutate('areaSave',{id:photo.id,revision:doc.revision,areaTool,areas:areaEditor.marks});
@@ -397,7 +422,7 @@ function App() {
     const next=await docAction('maskManage',{operation:'add',kind:'brush'});
     if(next?.maskSlot!==undefined)local.chooseMask(next.maskSlot);
   }
-  async function addPhotos(method: 'sample'|'importFiles'|'importFolder') {
+  async function addPhotos(method: 'sample'|'importFiles'|'importFolder'|'pasteImage') {
     const before=stateRef.current;
     const next = await mutate(method,{},'正在导入照片');
     if(next?.selectedId && (method==='sample' || next.selectedId!==before?.selectedId || next.catalog.length!==before?.catalog.length)) {
@@ -485,6 +510,8 @@ function App() {
     planJob.current=job; setGenerating(true); appendChat(base.id,'user',text);
     try{
       const instruction=/本地指令|本地规则|offline|local rules/i.test(sourceName)?offlineInstruction(text):text;
+      await subjects.settled();
+      if(intent.current!==originalIntent)return;
       const proposal=await invoke<Plan>('plan',{...base,text:instruction,scope,subjectIndex:subjects.active?.index??-1,personIndex:bodyPerson?.index,faceIndex:facePerson?.index,maskSlot:Math.max(0,local.slot)});
       if(planJob.current!==job) return;
       stageProposal(proposal,base,originalIntent,scope,aiControls,'ai');
@@ -567,7 +594,7 @@ function App() {
     if(id!==stateRef.current?.selectedId && !await mutate('select',{id},'正在打开照片'))return;
     setPrivacyReview('');openArea('privacy');
   }
-  async function doExport(ids?:string[],confirmed=false,settings?:ExportSettings) {
+  async function doExport(ids?:string[],confirmed=false,settings?:ExportSettings,prior?:ExportResult) {
     if(!checkPrivacyDrafts(ids??(photo?[photo.id]:[])))return;
     if(!ids&&!confirmed&&(photo&&storedDrafts.has(photo.id)||adjustment||draft||white.values||chosen.length||areaEditor.dirty||local.dirty||local.gradient||local.range||local.category?.alpha||segment.state.phase==='ready'||frameDelta&&Object.keys(frameDelta).length)){setDialog('exportSaved');return;}
     if(!ids&&!settings&&canFrame){setDialog('exportSettings');return;}
@@ -576,18 +603,23 @@ function App() {
     setBatchToken(job);
     try {
       const outcome=await invoke<ExportResult>(ids?'batchExport':'export',{...(ids?{ids,batchToken:job}:{id:photo!.id,revision:doc?.revision}),...settings});
-      if(outcome.count || outcome.errors?.length||outcome.cancelled) {setResult(outcome); setDialog('exportResult');}
-    } catch(error){tell(messageOf(error),true);} finally{setBatchToken(undefined);end();}
+      if(outcome.count || outcome.errors?.length||outcome.cancelled) {
+        setBatchRetrySettings(ids?settings:undefined);
+        setResult(prior?{...outcome,count:prior.count+outcome.count,paths:[...prior.paths,...outcome.paths],files:[...(prior.files||[]),...(outcome.files||[])]}:outcome);
+        setDialog('exportResult');
+      }
+    } catch(error){const message=messageOf(error);tell(message,true);return message;} finally{setBatchToken(undefined);end();}
   }
-  async function copyFinal(){
+  async function copyFinal(confirmed=false){
     if(!photo||!doc||!checkPrivacyDrafts([photo.id]))return;
     if(storedDrafts.has(photo.id)||adjustment||draft||white.values||chosen.length||areaEditor.dirty||local.dirty||local.gradient||local.range||local.category?.alpha||segment.state.phase==='ready'||frameDelta&&Object.keys(frameDelta).length){
       tell('请先应用或放弃当前预览，再复制成图。');return;
     }
+    if(!confirmed){setDialog('copyShare');return;}
     if(!start('正在复制成图'))return;
     try{
       const image=await invoke<{width:number;height:number}>('copyFinalImage',{id:photo.id,revision:doc.revision});
-      tell('已复制成图 · '+image.width+' × '+image.height+' 像素');
+      setDialog(null);tell('已复制成图 · '+image.width+' × '+image.height+' 像素');
     }catch(error){tell(messageOf(error),true);}finally{end();}
   }
   function copy() { if(doc) {setCopied({...doc.parameters}); setDialog(null); tell('已复制当前照片的参数。');} }
@@ -650,7 +682,7 @@ function App() {
     return ()=>window.clearTimeout(timer);
   },[displayPhoto?.id,displayPhoto?.width,displayPhoto?.height,zoom,renderTarget]);
   const channel=state?.channel||'';
-  const channelLabel=/stable|稳定/i.test(channel)?'稳定版':/dev|开发/i.test(channel)?'开发版':channel;
+  const channelLabel=/stable|稳定/i.test(channel)?(state?.version.includes('-')?'公开预览版':'稳定版'):/dev|开发/i.test(channel)?'开发版':channel;
   const sourceName=state?.providerName || state?.provider?.name || '本地指令';
   const title=mode==='library'?'照片管理': photo?.name || '照片工作区';
   function manualPatch(control:Control,value:number,linked:boolean):Values{
@@ -674,7 +706,8 @@ function App() {
     else if(inspector==='local'&&faceMode&&state?.portraitLandmarks){
       if(showFaceBoxes)editorOverlay=<PeopleBoxes view="face" disabled={working} passive={!!adjustment}/>;
     }else if(inspector==='body'&&showPersonBoxes)editorOverlay=<PeopleBoxes view="body" disabled={working} passive={!!adjustment}/>;
-    else if(inspector==='ai')editorOverlay=<PeopleBoxes view="ai" disabled={working} passive={!!adjustment}/>;
+    else if(inspector==='ai')editorOverlay=<>{personProposal&&showImpact&&doc&&<PeopleImpact id={photo.id} revision={doc.revision} edge={renderEdge}
+      space={frameView} clipping={clipping} preview={edited.ready?edited.image:null}/>}<PeopleBoxes view="ai" disabled={working} passive={!!adjustment}/></>;
     else if(inspector==='local'){
       if(segmentMode)editorOverlay=<SegmentOverlay editor={segment} busy={working}/>;
       else if(!(healView&&local.healPreview)&&(canBrush||canFace))editorOverlay=<>
@@ -709,9 +742,10 @@ function App() {
           <span className="document-glyph"><Icon name={mode==='library'?'grid':'photo'} size={15}/></span>
           <strong translate={photo&&mode==='editor'?'no':undefined} title={photo && mode==='editor' ? photo.path : title}>{title}</strong>
           {photo && mode==='editor'&&<IconButton label={photo.favorite?'取消收藏':'收藏当前照片'} icon="star" className="doc-star" active={photo.favorite} disabled={working} onClick={()=>favorite(photo)}/>}
-          {photo && mode==='editor'&&capabilities.libraryRemoval===true&&<button className="remove-current" title="从图库移除当前照片（Delete），保留磁盘原片" onClick={()=>void removePhoto(photo)} disabled={working}><Icon name="trash" size={14}/>从图库移除</button>}
+          {photo && (mode==='editor'||visible.some(item=>item.id===photo.id))&&capabilities.libraryRemoval===true&&<button className="remove-current" title="从图库移除当前照片（Delete），保留磁盘原片" onClick={()=>void removePhoto(photo)} disabled={working}><Icon name="trash" size={14}/>从图库移除</button>}
           {photo&&mode==='editor'&&(cutout||mayHaveAlpha(photo.name))&&<TransparencyControl view={paperView} change={setPaperView}/>}
           <span className="spacer"/>
+          {photo&&mode==='editor'&&state?.libraryTools&&<button className="secondary small" disabled={working} onClick={()=>setDialog('versions')}>照片版本</button>}
           {mode==='library'&&capabilities.libraryRemoval===true&&<button className="secondary small" onClick={()=>setDialog('removed')}>最近移除</button>}
           {capabilities.capture===true&&(mode==='library'||watchingCapture)&&<button className="secondary small" disabled={working} onClick={()=>setDialog('capture')}>{watchingCapture?'拍摄监听中':'拍摄导入'}</button>}
           {mode==='editor'&&<><IconButton label="撤销（Ctrl+Z）" icon="undo" size={15} disabled={!(brushHistory?local.canUndoDraft:doc?.canUndo)||working} onClick={()=>stepHistory(false)}/>
@@ -720,6 +754,9 @@ function App() {
         </div>
         {mode==='library'?<LibraryView photos={visible} exposure={gridExposure} selected={state?.selectedId||null} filter={filter} query={query} setQuery={setQuery} select={p=>void select(p)} favorite={favorite} files={()=>void addPhotos('importFiles')} busy={working} sample={()=>void addPhotos('sample')}
           criteria={criteria} changeCriteria={setCriteria} tools={state?.libraryTools&&<div className="button-line">
+            <button className="secondary small" disabled={working} onClick={()=>void addPhotos('pasteImage')}>粘贴照片</button>
+            <button className="secondary small" disabled={working} onClick={()=>setDialog('draftList')}>未完成草稿</button>
+            <button className="secondary small" disabled={working||visible.length<2} onClick={()=>setDialog('collage')}>分享拼图</button>
             <button className="secondary small" disabled={working||visible.length<2} onClick={()=>setDialog('copies')}>查找同画面副本</button>
             <button className="secondary small" disabled={working} onClick={()=>setDialog('libraryStorage')}>图库与空间</button></div>} review={capabilities.setReview===true?()=>setDialog('sets'):undefined}
           key={relinkGeneration} relink={capabilities.relinkOriginals===true?()=>setDialog('relink'):undefined}
@@ -732,14 +769,18 @@ function App() {
               pickerImage={colorBand.session&&!colorBand.session.showFinal?colorBand.session.input??null:rangeReference}
               pickerOverlay={white.session?<WhitePoints session={white.session}/>:colorBand.session?.showOverlay&&colorBand.session.result?.overlay?
                 <img className="band-coverage" alt="全图颜色影响范围" src={colorBand.session.result.overlay} draggable={false}/>:undefined}
+              draftKey={mode==='editor'&&rightOpen&&(frameEditing||areaTool==='privacy'||inspector==='local')?photo.id+'/'+(frameEditing?'crop':areaTool==='privacy'?'privacy':local.draftKind):undefined} recordView={storedDrafts.rememberView}
               overlay={frameEditing?(frameDraft&&!frameResult?<FramingOverlay photo={photo} values={frameDraft} change={crop.change} locks={doc.locks} busy={working} tool={frameTool} onIncomplete={setFrameIncomplete}/>:undefined):editorOverlay}
               transient={frameEditing?(frameResult?'构图成品预览':'在完整原图上取景'):segmentView?(segment.state.phase==='foreground'?'原片取样 · 点选前景':segment.state.phase==='background'?'原片取样 · 点选背景':segment.state.phase==='loading'?'正在计算分割…':'前景分割预览'):healView&&!local.healPreview?(local.tool==='sampleRepair'?(local.samplePoint?'原片定位 · 点污点':'原片定位 · 点干净纹理'):local.tool==='redEye'?'原片定位 · 点击红瞳中心':'原片定位 · 单击瑕疵中心'):white.session?'白平衡 · '+(white.session.active?'候选 '+white.session.active:'已保存效果'):colorBand.session?(colorBand.session.showFinal?'成片对照':'HSL 取色底图'):adjustment?(adjustment.origin==='reference'?'参考图仿色预览':'AI 提案预览'):chosen.length?'预设预览':localShapes?'局部笔迹预览':sourceToolsView?'完整原图 · 定位选区':''}/>:
               <div className="empty-stage"><div className="empty-frame"><i/><i/><i/><i/><span className="empty-lens"><Mark large/></span></div>
                 <h1>{startup?'无法打开工作区':!state?'正在打开工作区…':'从一张照片开始'}</h1>
-                <p>{startup || (state?'导入本地照片，随时调整光影与色彩。':'正在读取本地图库和编辑记录。')}</p>
+                <p>{startup || (!state?'正在读取本地图库和编辑记录。':state.libraryTools?'可拖入照片或粘贴截图。':'导入本地照片，随时调整光影与色彩。')}</p>
                 {startup?<button className="secondary" onClick={()=>void init()}>重试</button>:state&&<div className="button-line">
                   <button className="primary" disabled={working} onClick={()=>void addPhotos('importFiles')}><Icon name="plus" size={16}/>导入照片</button>
                   <button className="secondary" disabled={working} onClick={()=>void addPhotos('sample')}>打开示例<Icon name="right" size={12}/></button></div>}
+                {!startup&&state?.libraryTools&&<div className="button-line empty-secondary">
+                  <button className="secondary small" disabled={working} onClick={()=>void addPhotos('pasteImage')}>粘贴照片</button>
+                  <button className="secondary small" disabled={working} onClick={()=>setDialog('libraryStorage')}>选择图库或恢复备份</button></div>}
               </div>}
             {!!chosen.length&&<div className="preset-compose"><div className="preset-description"><Icon name="stack" size={15}/><b>{chosen.map(p=>p.name).join(' + ')}</b><IconButton label="取消预设预览" icon="close" size={13} onClick={abandonTransient}/></div>
               <div className="preset-range"><label>强度 <b>{strength}%</b></label><input aria-label="预设强度" type="range" min="0" max="100" value={strength} onChange={e=>setStrength(Number(e.target.value))}/></div>
@@ -752,6 +793,7 @@ function App() {
               <IconButton label="缩小（−）" icon="minus" disabled={!photo} onClick={()=>setView('out')}/><button className="zoom-number" title="原始尺寸（1）" disabled={!photo} onClick={()=>setView('actual')}>{photo?zoom+'%':'—'}</button><IconButton label="放大（+）" icon="plus" disabled={!photo} onClick={()=>setView('in')}/>
               <i className="tool-rule"/><button className="canvas-tool-button fit-button" title="适应画布（0）" disabled={!photo} onClick={()=>setView('fit')}><Icon name="fit" size={15}/><span>适应</span></button></div>
               <div className="canvas-mid"><button className={'canvas-tool-button compare-toggle '+(compare?'on':'')} disabled={!photo||picking||neutralPick||frameEditing} aria-pressed={compare&&!neutralPick&&!frameEditing} title="拖动分界线查看原片与调整（C）" onClick={()=>setCompare(v=>!v)}><Icon name="compare" size={15}/><span>前后对比</span></button>
+                <button className="canvas-tool-button detail-compare" aria-label="100% 细节对比" title="100% 细节对比" disabled={!photo||picking||neutralPick||frameEditing} onClick={()=>{setCompare(true);setView('compareDetail');}}>1:1</button>
                 {capabilities.whiteBalance===true&&<IconButton label="白平衡吸管" icon="target" active={!!white.session} disabled={!doc||working||neutralPick||frameEditing} onClick={()=>openSampler('white')}/>}
                 {capabilities.colorBandPicking===true&&<button className="canvas-tool-button" aria-label="点照片调色" aria-pressed={!!colorBand.session}
                   title="点照片里的颜色，定位全图通道或创建局部范围" disabled={!doc||working||neutralPick||frameEditing} onClick={()=>openSampler('band')}><Icon name="sliders" size={15}/><span>点图调色</span></button>}</div>
@@ -764,6 +806,7 @@ function App() {
         <div className="panel-title"><span>编辑面板</span>{doc&&<button type="button" className="adjusted-toggle" aria-pressed={showAdjusted}
           onClick={()=>setAdjustedPhoto(showAdjusted?'':doc.photoId)}><Icon name="sliders" size={12}/>只看已调整</button>}
           <IconButton label="收起右侧面板" icon="collapseR" onClick={()=>setRightOpen(false)}/></div>
+        {state&&<PinnedTools disabled={!doc||working} open={locateAdjustment}/>}
         <div className="inspector-tabs" aria-label="编辑工具"><button className={!showAdjusted&&inspector==='manual'?'active':''} onClick={()=>showInspector('manual')}><Icon name="sliders" size={14}/>参数</button>
           <button className={!showAdjusted&&inspector==='ai'?'active':''} onClick={()=>showInspector('ai')}><Icon name="sparkle" size={14}/>AI 助手</button>
           {(canBrush||canFace||canSegment)&&<button className={!showAdjusted&&inspector==='local'?'active':''} onClick={()=>{showInspector('local');setCompare(false);setPeek(false);abandonTransient();}}><Icon name="brush" size={14}/>局部</button>}
@@ -783,13 +826,14 @@ function App() {
             tool={frameTool} incomplete={frameIncomplete} choose={tool=>{setFrameTool(tool);setFrameResult(false);}}
             change={crop.change} toggle={()=>setFrameResult(!frameResult)} cancel={()=>{crop.discard(doc.photoId);crop.setOpen(false);}} info={key=>setParam(state?.controls.find(c=>c.key===key)??null)}
             apply={async()=>{if(frameDelta&&await submitValues(frameDelta,'裁切与校正')){crop.discard(doc.photoId);crop.setOpen(false);setView('fit');}}}/>:
-            <><Histogram frame={edited.image} empty={!photo}/>{photo&&<div className="clip-controls" aria-label="画布曝光提示">
+            <><Histogram frame={edited.image} empty={!photo} mode={histogramMode} setMode={setHistogramMode}/>{photo&&<div className="clip-controls" aria-label="画布曝光提示">
               <button aria-pressed={!!(clipping&1)} title="用红色标出成品中任一 sRGB 通道达到上限的区域" onClick={()=>setClipping(v=>v^1)}>高光溢出</button>
               <button aria-pressed={!!(clipping&2)} title="用蓝色标出成品中三个 sRGB 通道均为零的区域" onClick={()=>setClipping(v=>v^2)}>暗部剪切</button>
               {!!clipping&&<small>成品 sRGB</small>}
             </div>}{canFrame&&photo&&doc&&<button className="frame-open" disabled={working} aria-label={crop.hasDraft?'继续裁切草稿':'裁切与校正'} onClick={()=>{abandonTransient();setCompare(false);setPeek(false);setFrameResult(false);crop.setOpen(true);setView('fit');}}>
               <Icon name="fit" size={15}/>{crop.hasDraft?'继续裁切草稿':'裁切与校正'}<span>{committedFrame.active?committedFrame.width+' × '+committedFrame.height:''}</span><Icon name="right" size={13}/></button>}
-              {photo&&capabilities.areaTools===true&&<button className="frame-open" disabled={working} onClick={()=>openArea('privacy')}><Icon name="lock" size={15}/>隐私遮挡<Icon name="right" size={13}/></button>}{parameters(manualControls)}</>}</div>
+              {photo&&capabilities.areaTools===true&&<><button className="frame-open" disabled={working} onClick={()=>openArea('privacy')}><Icon name="lock" size={15}/>隐私遮挡<Icon name="right" size={13}/></button>
+                <button className="frame-open" disabled={working} onClick={()=>setDialog('annotations')}><Icon name="brush" size={15}/>文字与图形标注<Icon name="right" size={13}/></button></>}{parameters(manualControls)}</>}</div>
           <div className="inspector-foot"><button onClick={()=>setDialog('recipe')} disabled={!doc||working}><Icon name="stack" size={15}/>编辑配方<Icon name="right" size={12}/></button></div>
         </>:inspector==='body'?<div className="inspector-scroll">
           <div className="body-heading"><h2 className="body-title">人体美型</h2>
@@ -801,6 +845,7 @@ function App() {
             people={bodyPeople} selected={bodyPerson?.index} disabled={working} searching={!!search.active} onSaved={adoptBody} onAuto={autoBody}/>
             {adjustment?.scope==='人体美型'&&<ProposalReview body plan={adjustment} controls={activeControls} doc={doc} busy={working}
               previewReady={edited.ready&&!edited.error} toggleGroup={toggleProposalGroup} accept={()=>void acceptPlan()} cancel={cancelPlan}/>}
+            {!!bodyPerson?.available.length&&<button className="secondary small" onClick={()=>{setCompare(true);setView('compareDetail');}}>同位置对照美型轮廓</button>}
             {!!bodyPerson?.available.length&&parameters(activeControls.filter(c=>c.group==='人体美型'))}
           </>:<p className="local-hint">导入照片后，在这里识别并选择人物。</p>}
         </div>:
@@ -828,6 +873,7 @@ function App() {
               <p className="local-hint">这三项作用于旧配方记录的人脸框。</p>{parameters(editableControls.filter(c=>c.key.startsWith('portrait_skin_')))}</details>}
           </LocalPanel></div>:
           <><PeopleChoices view="ai" disabled={working} manage/>
+          {personProposal&&<label><input type="checkbox" checked={showImpact} onChange={e=>setShowImpact(e.target.checked)}/>标出实际改变的像素</label>}
           <AiPanel controls={aiControls} doc={doc} chat={doc?(chat[doc.photoId]||[]):[]} pending={pending} generating={generating} busy={working} provider={sourceName}
             previewReady={edited.ready&&!edited.error} toggleGroup={toggleProposalGroup}
            configure={capabilities.providerSettings===true?()=>void configure():undefined} send={(text,scope)=>void plan(text,scope)} accept={()=>void acceptPlan()} cancel={cancelPlan}
@@ -835,18 +881,39 @@ function App() {
         </div>
       </aside>}
     </div>
-    <footer className="status-bar"><span className="save-state"><i className={'live-dot '+(busy||areaStatus||white.values||draft||pending||chosen.length||crop.hasDraft||local.gradient||local.range||local.category?.alpha||local.dirty||segment.state.phase==='ready'?'busy':'')}/>{busy || areaStatus || (startup?'工作区未连接':!state?'正在连接':white.values?'白平衡待应用':draft?'正在预览调整':pending?'提案待确认':chosen.length?'预设待应用':crop.hasDraft?'构图待应用':local.gradient?'渐变待应用':local.range?'范围待应用':local.category?.alpha?'蒙版选区待应用':segment.state.phase==='ready'?'分割待应用':local.dirty?'局部笔迹待保存':doc?'已自动保存':'本地工作区')}</span><span className="status-rule"/>
+<footer className="status-bar"><span className="save-state"><i className={'live-dot '+(busy||areaStatus||white.values||draft||pending||chosen.length||crop.hasDraft||local.gradient||local.range||local.category?.alpha||local.dirty||segment.state.phase==='ready'?'busy':'')}/>{storedDrafts.failures.length?'草稿保存失败':storedDrafts.writing?'正在写入草稿':busy || (photo&&storedDrafts.has(photo.id)?'草稿已存入图库':areaStatus) || (startup?'工作区未连接':!state?'正在连接':white.values?'白平衡待应用':draft?'正在预览调整':pending?'提案待确认':chosen.length?'预设待应用':crop.hasDraft?'构图待应用':local.gradient?'渐变待应用':local.range?'范围待应用':local.category?.alpha?'蒙版选区待应用':segment.state.phase==='ready'?'分割待应用':local.dirty?'局部笔迹待保存':doc?'已应用到照片':'本地工作区')}</span><span className="status-rule"/>
       {photo&&<button title="查看照片信息" className="photo-meta-button" onClick={()=>setDialog('info')}><Icon name="info" size={12}/>{formatOf(photo)} · {photo.width} × {photo.height}{photo.cameraModel?' · '+photo.cameraModel:''}</button>}
       <span className="spacer"/>{state?.renderMode&&<label className="render-mode" title="自动模式在支持的显卡上处理大图曝光、白平衡和曲线"><span>渲染</span>
         <select aria-label="渲染方式" disabled={working} value={state.renderMode} onChange={e=>void mutate('setRenderMode',{mode:e.target.value},'正在保存渲染方式')}>
           <option value="auto">自动</option><option value="cpu">仅 CPU</option>
         </select></label>}<button className="keyboard-entry" onClick={()=>setDialog('keys')}><Icon name="keyboard" size={13}/>快捷键</button>
+      <button className="feedback-entry" onClick={()=>setFeedback(true)}>反馈摘要</button>
       {!!channelLabel&&<><span className="status-rule"/><span title={state?.version}>{channelLabel}</span></>}
     </footer>
+    {state?.explorerIntake&&<ExplorerIntake blocked={working||!!dialog||!!languageDialog||!!storedDrafts.failures.length||storedDrafts.writing}
+      preview={!!(draft||pending||chosen.length||picking||segment.active||local.gradient||local.range||local.category?.alpha||search.active||frameIncomplete)} accept={async()=>{
+        if(!start('正在打开照片'))return;
+        try{
+          if(storedDrafts.unsaved()&&!await storedDrafts.retry())return;
+          const next=await invoke<StudioState>('explorerAccept');await loadDrafts(next);adopt(next);
+          setFilter({kind:'all'});setQuery('');setMode('editor');
+        }catch(error){tell(messageOf(error),true);}finally{end();}
+      }}/>}
     {notice&&<div className={'toast '+(notice.error?'error':'')} role={notice.error?'alert':'status'}><Icon name={notice.error?'info':'checkCircle'} size={16}/><span>{notice.text}</span>
       {notice.restore&&<button className="restore-photo" disabled={working} onClick={async()=>{if(notice.restore&&await mutate('restorePhoto',notice.restore,'正在恢复图库照片'))tell('照片已恢复到图库。');}}>撤销移除</button>}
       <IconButton label="关闭提示" size={13} icon="close" onClick={()=>setNotice(null)}/></div>}
     {dialog==='keys'&&<ShortcutDialog close={()=>setDialog(null)}/>}
+    {feedback&&<FeedbackSummary version={state?.version||''} format={photo?formatOf(photo):''} close={()=>setFeedback(false)}/>}
+    {storedDrafts.failures.length>0&&<div className="toast error" role="alert"><div>{storedDrafts.failures.map(({key,error})=><p key={key}><span translate="no">{state?.catalog.find(p=>p.id===key.split('/')[0])?.name}</span> · {draftLabel(key.split('/')[1])} · {error}</p>)}</div><button className="secondary small" onClick={()=>void storedDrafts.retry()}>重试保存草稿</button></div>}
+    {dialog==='draftList'&&state&&<DraftList photos={state.catalog} keys={storedDrafts.keys} close={()=>setDialog(null)} open={async(id,key)=>{
+      if(id!==stateRef.current?.selectedId&&!await mutate('select',{id},'正在打开照片'))return;
+      setDialog(null);setMode('editor');setResumeDraft(key);
+    }}/>}
+    {dialog==='versions'&&state&&photo&&<PhotoVersions photo={photo} photos={state.catalog} busy={working} close={()=>setDialog(null)} select={p=>{setDialog(null);void select(p);}} save={async(name,rename)=>{
+      if(!rename&&(!checkPrivacyDrafts([photo.id])||storedDrafts.unsaved()))return false;
+      const next=await docAction(rename?'renameVersion':'createVersion',{name});
+      if(next){setDialog(null);setMode('editor');}return !!next;
+    }}/>}
     {dialog==='libraryStorage'&&state&&<LibraryStorage state={state} close={()=>setDialog(null)}/>}
     {dialog==='copies'&&<CopyCompare photos={visible} initial={state?.selectedId??null} close={()=>setDialog(null)} choose={p=>{setDialog(null);void select(p);}}/>}
     {capabilities.capture===true&&<CaptureIntake open={dialog==='capture'} close={()=>setDialog(null)} adopt={adopt} watching={setWatchingCapture}/>}
@@ -898,11 +965,17 @@ function App() {
         </select>{local.dirty&&' 请先保存或取消当前蒙版草稿。'}</dd></>}
       <dt>原片位置</dt><dd translate="no">{photo.path}</dd>{!!state?.dataRoot&&<><dt>数据目录</dt><dd>{state.dataRoot}</dd></>}
     </dl><PhotoNote key={photo.id+'@'+photo.revision} photo={photo} busy={working} save={(taken,caption)=>mutate('setPhotoNote',{id:photo.id,revision:photo.revision,taken,caption})}/></Modal>}
-    {dialog==='exportSettings'&&photo&&doc&&<ExportDialog key={photo.id+'@'+doc.revision} id={photo.id} revision={doc.revision} name={photo.name} cutout={cutout} width={committedFrame.width} height={committedFrame.height} busy={!!busy} close={()=>setDialog(null)} write={options=>void doExport(undefined,true,options)}/>}
+    {dialog==='copyShare'&&photo&&doc&&<CopyReview key={photo.id+'@'+doc.revision} id={photo.id} revision={doc.revision} width={committedFrame.width} height={committedFrame.height} framed={committedFrame.active} busy={!!busy} close={()=>setDialog(null)} copy={()=>void copyFinal(true)}/>}
+    {dialog==='annotations'&&photo&&doc&&<AnnotationEditor key={photo.id+'@'+doc.revision} id={photo.id} revision={doc.revision} busy={!!busy} close={()=>setDialog(null)}
+      save={async annotations=>!!await mutate('saveAnnotations',{id:photo.id,revision:doc.revision,annotations})}/>}
+    {dialog==='collage'&&<CollageDialog photos={visible} close={()=>setDialog(null)}/>}
+    {dialog==='exportSettings'&&photo&&doc&&<ExportDialog key={photo.id+'@'+doc.revision} id={photo.id} revision={doc.revision} name={photo.name} cutout={cutout} framed={committedFrame.active} width={committedFrame.width} height={committedFrame.height} busy={!!busy} close={()=>setDialog(null)} write={options=>doExport(undefined,true,options)}/>}
     {dialog==='exportResult'&&result&&<Modal title={result.cancelled?'已停止批量导出':result.errors?.length?'导出结果':'已导出照片'} close={()=>setDialog(null)}>
       <p className="dialog-note">已写入 {result.count} 个文件。</p><div className="output-paths">{(result.paths||[]).map((p,i)=><div key={p}>{p}{result.files?.[i]&&
         <small className="export-file-size">{result.files[i].width} × {result.files[i].height} px · {result.files[i].bytes.toLocaleString()} 字节{result.files[i].quality>0?' · JPEG 质量 '+result.files[i].quality:''}</small>}</div>)}
-        {(result.errors||[]).map((e,i)=><div key={i} className="field-error">{messageOf(e)}</div>)}</div><div className="dialog-actions"><button className="primary" onClick={()=>setDialog(null)}>完成</button></div>
+        {(result.errors||[]).map((e,i)=><div key={i} className="field-error">{messageOf(e)}</div>)}</div><div className="dialog-actions">
+        {!!result.retryIds?.length&&<button className="secondary" disabled={!!busy} onClick={()=>void doExport(result.retryIds,true,batchRetrySettings,result)}>更换目录重试未完成的照片</button>}
+        <button className="primary" disabled={!!busy} onClick={()=>setDialog(null)}>完成</button></div>
     </Modal>}
     {privacyReview&&<Modal title="先处理隐私遮挡" close={()=>setPrivacyReview('')}><p className="dialog-note">「{catalog.find(p=>p.id===privacyReview)?.name??'所选照片'}」还有遮挡草稿。应用遮挡后再导出，就能把它写进成品。</p>
       <div className="dialog-actions"><button className="secondary" onClick={()=>setPrivacyReview('')}>取消导出</button><button className="primary" disabled={working} onClick={()=>void returnToPrivacy()}>返回遮挡工具</button></div></Modal>}

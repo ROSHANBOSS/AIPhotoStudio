@@ -13,6 +13,8 @@ namespace AIPhotoStudio
     {
         private readonly SemaphoreSlim thumbnailSlot = new SemaphoreSlim(1);
         private readonly Imaging.DragCache dragCache=new Imaging.DragCache();
+        // Four frozen preview stages, at most 32 MiB in RGBA16; separate from tiny drag frames.
+        private readonly Imaging.DragCache settledCache=new Imaging.DragCache(false,1024*1024);
         private readonly Dictionary<CancellationTokenSource, string> selectedPreviews = new Dictionary<CancellationTokenSource, string>();
         private string lastPreviewSelection;
 
@@ -28,6 +30,7 @@ namespace AIPhotoStudio
                 foreach (var entry in new List<KeyValuePair<CancellationTokenSource, string>>(selectedPreviews))
                     if (entry.Value != selectedId) entry.Key.Cancel();
                 detailedStages.Clear();
+                settledCache.Clear();dragCache.Clear();
                 if(viewportSlot.Wait(0))
                 {
                     try{cameraView=null;fullView=null;fullViewKey=null;}
@@ -56,7 +59,7 @@ namespace AIPhotoStudio
             return work.PreviewValues(TextOf(args, "id"), Convert.ToInt64(args["revision"]), patch, localDraft);
         }
 
-        private async Task<object> RenderPreview(string path, Dictionary<string, double> values, int edge, bool interactive, LocalEdits.MaskSet draft, string selectedId, bool thumbnail,PortraitSpot[] spotDraft=null,int clipping=0)
+        private async Task<object> RenderPreview(string path, Dictionary<string, double> values, int edge, bool interactive, LocalEdits.MaskSet draft, string selectedId, bool thumbnail,PortraitSpot[] spotDraft=null,int clipping=0,bool includeRgb=true)
         {
             var lifetime = selectedId == null ? null : CancellationTokenSource.CreateLinkedTokenSource(closing.Token);
             if (lifetime != null) lock (selectedPreviews) selectedPreviews.Add(lifetime, selectedId);
@@ -71,10 +74,11 @@ namespace AIPhotoStudio
                 slotAcquired = true;
                 return await Task.Run<object>(delegate
                 {
-                    var image = interactive && spotDraft==null ? Imaging.RenderDrag(path,values,edge,token,draft,dragCache) :
+                    bool cacheStages=spotDraft==null && (interactive||(!thumbnail&&selectedId!=null&&edge<=1080));
+                    var image = cacheStages ? Imaging.RenderDrag(path,values,edge,token,draft,interactive?dragCache:settledCache) :
                         Imaging.Render(path, values, edge, token, draft,spotDraft);
                     token.ThrowIfCancellationRequested();
-                    var frame=EncodeFrame(image, interactive, token, clipping);
+                    var frame=EncodeFrame(image, interactive, token, clipping, includeRgb && selectedId!=null && !thumbnail);
                     if(!thumbnail&&selectedId!=null&&edge>=320)Imaging.CameraOverviewVisible(path);
                     return frame;
                 }, token).ConfigureAwait(false);
@@ -97,49 +101,63 @@ namespace AIPhotoStudio
             // Encode the caller-supplied identifier normally. The large image field is
             // our own fixed MIME prefix and RFC 4648 Base64, with no JSON escapes.
             var json = Json();
-            object timing;
+            object timing, rgb;
             return String.Concat("{\"requestId\":", json.Serialize(requestId), ",\"ok\":true,\"result\":{",
                 frame.TryGetValue("cameraTiming",out timing)?"\"cameraTiming\":"+json.Serialize(timing)+",":"",
                 "\"width\":",
                 Convert.ToString(frame["width"], CultureInfo.InvariantCulture), ",\"height\":",
                 Convert.ToString(frame["height"], CultureInfo.InvariantCulture), ",\"histogram\":",
-                json.Serialize(frame["histogram"]), ",\"image\":\"", (string)frame["image"], "\"}}");
+                json.Serialize(frame["histogram"]),
+                frame.TryGetValue("rgbHistogram",out rgb)?",\"rgbHistogram\":"+json.Serialize(rgb):"",
+                ",\"image\":\"", (string)frame["image"], "\"}}");
         }
 
-        private static Dictionary<string, object> EncodeFrame(BitmapSource image, bool interactive, CancellationToken token,int clipping=0)
+        private static Dictionary<string, object> EncodeFrame(BitmapSource image, bool interactive, CancellationToken token,int clipping=0,bool includeRgb=false)
         {
             int width = image.PixelWidth, height = image.PixelHeight, stride = checked(width * 4);
             var converted = new FormatConvertedBitmap(image, PixelFormats.Bgra32, null, 0);
-            var display = new CachedBitmap(converted, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+            bool usePreviewPng=!interactive&&clipping==0&&includeRgb&&(long)width*height<=1400*1400;
+            var display = usePreviewPng?null:new CachedBitmap(converted, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
             int rows = Math.Max(1, Math.Min(height, 65536 / stride));
-            var pixels = new byte[checked(stride * rows)];
+            var pixels = new byte[checked(stride * (usePreviewPng?height:rows))];
+            if(usePreviewPng)converted.CopyPixels(pixels,stride,0);
             var bins = new int[256];
+            var rgb = includeRgb ? new[] {new int[256], new int[256], new int[256]} : null;
             bool opaque = true;
             for (int y = 0; y < height; y += rows)
             {
                 token.ThrowIfCancellationRequested();
                 int count = Math.Min(rows, height - y);
-                display.CopyPixels(new System.Windows.Int32Rect(0, y, width, count), pixels, stride, 0);
-                for (int i = 0; i < count * stride; i += 4)
+                int offset=usePreviewPng?y*stride:0;
+                if(!usePreviewPng)display.CopyPixels(new System.Windows.Int32Rect(0, y, width, count), pixels, stride, 0);
+                for (int i = offset; i < offset+count * stride; i += 4)
                 {
                     if (pixels[i + 3] != 255) opaque = false;
-                    if (pixels[i + 3] != 0) bins[(54 * pixels[i + 2] + 183 * pixels[i + 1] + 19 * pixels[i] + 128) >> 8]++;
+                    if (pixels[i + 3] == 0) continue;
+                    int red=pixels[i+2], green=pixels[i+1], blue=pixels[i];
+                    bins[(54 * red + 183 * green + 19 * blue + 128) >> 8]++;
+                    if (rgb != null) { rgb[0][red]++; rgb[1][green]++; rgb[2][blue]++; }
                 }
             }
-            // The encoder and the histogram share one BGRA conversion. Transparent
-            // previews retain alpha and histogram scratch stays below the large-object heap.
+            // A settled overview shares its exact BGRA pixels between histogram and PNG.
+            // WIC encoders and overlays still use a cached surface and a short row buffer.
             bool jpeg = interactive && opaque && clipping==0;
-            BitmapEncoder encoder = jpeg ? (BitmapEncoder)new JpegBitmapEncoder { QualityLevel = 83 } : new PngBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(ClippingDisplay.Mark(image,display,clipping,token)));
             using (var buffer = new MemoryStream())
             {
-                encoder.Save(buffer);
+                if(usePreviewPng)
+                    PreviewPng.Write(buffer,pixels,width,height,opaque,token);
+                else{
+                    BitmapEncoder encoder = jpeg ? (BitmapEncoder)new JpegBitmapEncoder { QualityLevel = 83 } : new PngBitmapEncoder();
+                    encoder.Frames.Add(BitmapFrame.Create(ClippingDisplay.Mark(image,display,clipping,token)));
+                    encoder.Save(buffer);
+                }
                 token.ThrowIfCancellationRequested();
-                string encoded = Convert.ToBase64String(buffer.GetBuffer(), 0, checked((int)buffer.Length));
-                return new Dictionary<string, object> {
-                    {"image", (jpeg ? "data:image/jpeg;base64," : "data:image/png;base64,") + encoded},
+                var frame = new Dictionary<string, object> {
+                    {"image", (jpeg?"data:image/jpeg;base64,":"data:image/png;base64,")+Convert.ToBase64String(buffer.GetBuffer(),0,checked((int)buffer.Length))},
                     {"histogram", bins}, {"width", width}, {"height", height}
                 };
+                if (rgb != null) frame.Add("rgbHistogram",rgb);
+                return frame;
             }
         }
     }

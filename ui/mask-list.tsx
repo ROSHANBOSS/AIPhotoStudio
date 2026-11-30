@@ -1,11 +1,38 @@
 import React,{useEffect,useState} from 'react';
-import type {LocalEditor} from './local';
+import type {LocalEditor,MaskCombination} from './local';
+import {messageOf} from './model';
 import type {Args,BodyPerson} from './model';
 import {usePeople} from './people';
 import {RangePanel} from './range-mask';
 import {categoryName} from './mask-detector';
 
 export type ManageMask=(data:Args)=>Promise<number|null>;
+
+function CombinationEditor({local,editing,apply,busy}:{local:LocalEditor;editing:boolean;busy:boolean;apply:(args:Args)=>Promise<void>}){
+  const saved=editing?local.masks.find(m=>m.slot===local.slot)?.combination:null;
+  const options=local.masks.filter(m=>!editing||m.slot!==local.slot);
+  const [choice,setChoice]=useState<MaskCombination>(()=>saved??{first:local.slot,second:options.find(m=>m.slot!==local.slot)!.slot,operation:'intersect'});
+  const [ready,setReady]=useState(''),[error,setError]=useState('');
+  const key=JSON.stringify(choice);
+  useEffect(()=>{
+    let live=true;setReady('');setError('');local.showCombination(null);
+    void local.previewCombination(choice.first,choice.second,choice.operation,editing).then(reply=>{
+      if(live){local.showCombination(reply.alpha);setReady(key);}
+    }).catch(e=>{if(live)setError(messageOf(e));});
+    return ()=>{live=false;};
+  },[key,local.photoKey]);
+  return <div className="mask-list"><h3>组合蒙版</h3>
+    {(['first','second'] as const).map(part=><label key={part}>{part==='first'?'起始蒙版':'第二块蒙版'}
+      <select aria-label={part==='first'?'起始蒙版':'第二块蒙版'} value={choice[part]} disabled={busy} onChange={e=>setChoice({...choice,[part]:Number(e.target.value)})}>
+        {options.map(m=><option key={m.slot} value={m.slot}>{m.name}</option>)}</select></label>)}
+    <label>组合方式 <select aria-label="组合方式" value={choice.operation} disabled={busy} onChange={e=>setChoice({...choice,operation:e.target.value as MaskCombination['operation']})}>
+      <option value="intersect">取交集</option><option value="subtract">从起始蒙版减去第二块</option></select></label>
+    <p role="status">{error||(!ready?'正在计算组合范围…':'画布显示组合范围。编辑任一来源蒙版后，组合将随之更新。')}</p>
+    <div className="segment-actions"><button className="primary small" disabled={busy||ready!==key} onClick={()=>void apply({operation:'combine',
+      first:choice.first,second:choice.second,mode:choice.operation,editing,maskSlot:local.slot})}>应用组合</button>
+      <button className="secondary small" disabled={busy} onClick={local.closeCombination}>取消组合</button></div>
+  </div>;
+}
 
 export function MaskList({local,busy,manage,previewReady,replacingBackground}:{local:LocalEditor;people:BodyPerson[];busy:boolean;manage:ManageMask;previewReady:boolean;replacingBackground?:boolean}){
   const people=usePeople(),person=people.active;
@@ -16,6 +43,7 @@ export function MaskList({local,busy,manage,previewReady,replacingBackground}:{l
   const [automaticLine,setAutomaticLine]=useState(true),[line,setLine]=useState(58);
   const [adjustingLine,setAdjustingLine]=useState(false);
   const job=local.category;
+  const [editCombination,setEditCombination]=useState(false);
   const locked=busy||!local.ready||local.dirty||!!job&&!job.error;
   const box=person?.body?.box,showLine=adjustingLine&&!locked&&!automaticLine&&garment!=='all';
   useEffect(()=>{
@@ -27,6 +55,7 @@ export function MaskList({local,busy,manage,previewReady,replacingBackground}:{l
   async function apply(data:Args){
     const slot=await manage(data);
     if(slot!==null){
+      local.closeCombination();
       local.chooseMask(slot);
       if(data.operation==='add'&&['brush','lens','fabric'].includes(String(data.kind))){
         local.setTool('paint');
@@ -36,6 +65,7 @@ export function MaskList({local,busy,manage,previewReady,replacingBackground}:{l
       setRenaming(false);
     }
   }
+  if(local.compose)return <CombinationEditor local={local} editing={editCombination} apply={apply} busy={busy}/>;
   if(local.range){
     const range=local.range,saved=local.savedRange?.range;
     const changed=range.creating||!saved||Object.entries(saved).some(([key,value])=>range.range[key as keyof typeof saved]!==value);
@@ -50,9 +80,9 @@ export function MaskList({local,busy,manage,previewReady,replacingBackground}:{l
       <div className="brush-settings"><label>羽化 <span>{Math.round(geometry.feather*100)}%</span>
         <input aria-label="渐变羽化" type="range" min="0" max="100" step="1" disabled={busy} value={Math.round(geometry.feather*100)}
           onChange={e=>local.changeGradient({...geometry,feather:Number(e.target.value)/100})}/></label></div>
-      <div className="markings-row"><label><input type="checkbox" checked={geometry.invert} disabled={busy}
+      {(creating||!selected?.manualFace)&&<div className="markings-row"><label><input type="checkbox" checked={geometry.invert} disabled={busy}
         onChange={e=>local.changeGradient({...geometry,invert:e.target.checked})}/>反向</label>
-      </div>
+      </div>}
       <div className="segment-actions"><button className="primary small" disabled={busy||!local.gradientChanged||!previewReady}
         onClick={()=>void apply({operation:creating?'add':'gradient',maskSlot:local.slot,kind,geometry})}>应用渐变</button>
         <button className="secondary small" disabled={busy} onClick={local.cancelGradient}>取消渐变</button></div>
@@ -76,6 +106,9 @@ export function MaskList({local,busy,manage,previewReady,replacingBackground}:{l
       <button className="secondary small" disabled={locked||local.masks.filter(m=>m.slot>0).length>=7} onClick={()=>void apply({operation:'add',kind:'fabric'})}>涂精细衣料</button>
     </div>
     <div className="segment-actions">
+      {local.masks.length>=2&&<button className="secondary small" disabled={locked||local.masks.filter(m=>m.slot>0).length>=7}
+        onClick={()=>{setEditCombination(false);local.showCombination(null);}}>组合两块蒙版</button>}
+      {selected?.combination&&<button className="secondary small" disabled={locked} onClick={()=>{setEditCombination(true);local.showCombination(null);}}>编辑组合</button>}
       {local.savedGradient&&<button className="secondary small" disabled={locked} onClick={()=>local.startGradient(local.savedGradient!.kind,false)}>编辑渐变形状</button>}
       {local.savedRange&&<button className="secondary small" disabled={locked} onClick={()=>local.startRange(local.savedRange!.kind,false)}>编辑选择范围</button>}
       <button className="secondary small" disabled={locked||!selected} onClick={()=>setRenaming(v=>!v)}>重命名</button>

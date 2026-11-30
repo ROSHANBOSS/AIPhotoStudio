@@ -13,7 +13,7 @@ namespace AIPhotoStudio
     public sealed partial class StudioWorkspace : IDisposable
     {
         private const int ApplicationId = 0x41505354;
-        internal const int Schema = 16;
+        internal const int Schema = 18;
         private readonly object gate = new object();
         private readonly WorkspaceDb db;
         private readonly string databasePath;
@@ -123,6 +123,14 @@ namespace AIPhotoStudio
                 db.Run("CREATE TABLE IF NOT EXISTS photo_notes(photo_id TEXT PRIMARY KEY REFERENCES photos(id), taken TEXT NOT NULL, caption TEXT NOT NULL)");
                 db.Run("PRAGMA user_version=16");
             }
+            if(version<17)
+            {
+                db.Run("CREATE TABLE IF NOT EXISTS photo_versions(photo_id TEXT PRIMARY KEY REFERENCES photos(id), original_id TEXT NOT NULL REFERENCES photos(id), name TEXT NOT NULL, UNIQUE(original_id,name COLLATE NOCASE))");
+                db.Run("CREATE TABLE IF NOT EXISTS managed_originals(photo_id TEXT PRIMARY KEY REFERENCES photos(id), asset TEXT NOT NULL, name TEXT NOT NULL)");
+                db.Run("PRAGMA user_version=17");
+            }
+            // Older clients cannot render or edit the v9 annotation asset.
+            if(version<18)db.Run("PRAGMA user_version=18");
             return true;
         }
 
@@ -160,7 +168,7 @@ namespace AIPhotoStudio
                 return RegisterPhoto(full, file, Imaging.Inspect(WorkspacePaths.ForIO(full)), select);
         }
 
-        private string RegisterPhoto(string full, OriginalFile file, Dictionary<string,object> info, bool select = true)
+        private string RegisterPhoto(string full, OriginalFile file, Dictionary<string,object> info, bool select = true,string asset=null,string displayName=null)
         {
             string key = full.ToUpperInvariant();
             string digest = file.Digest();
@@ -179,6 +187,11 @@ namespace AIPhotoStudio
                     }
                     else db.Run("UPDATE photos SET path=?,path_key=?,identity=?,metadata=? WHERE id=?", full, key, file.Identity, metadata, id);
                     SaveSource(id, file, digest);
+                    if(asset!=null)db.Run("INSERT OR IGNORE INTO managed_originals VALUES(?,?,?)",id,asset,displayName);
+                    foreach(var v in db.Rows("SELECT photo_id FROM photo_versions WHERE original_id=? AND photo_id<>?",id,id)){
+                        db.Run("UPDATE photos SET path=?,path_key=? WHERE id=?",full,key,v[0]);
+                        SaveSource((string)v[0],file,digest);
+                    }
                     db.Run("DELETE FROM removed_photos WHERE photo_id=?", id);
                     if (select || db.Scalar("SELECT value FROM settings WHERE name='selected'")==null) SetSelected(id);
                     return id;
@@ -317,7 +330,7 @@ namespace AIPhotoStudio
             lock (gate) return db.Transaction(false, ReadSnapshot);
         }
 
-        private const string CatalogColumns="SELECT p.id,p.path,p.metadata,p.favorite,p.revision,h.parameters,EXISTS(SELECT 1 FROM edited_frames e WHERE e.photo_id=p.id AND e.seq=p.cursor),n.taken,n.caption FROM photos p LEFT JOIN photo_notes n ON n.photo_id=p.id LEFT JOIN history h ON p.path LIKE '%.cr3' AND h.photo_id=p.id AND h.seq=p.cursor ";
+        private const string CatalogColumns="SELECT p.id,p.path,p.metadata,p.favorite,p.revision,h.parameters,EXISTS(SELECT 1 FROM edited_frames e WHERE e.photo_id=p.id AND e.seq=p.cursor),n.taken,n.caption,v.original_id,v.name,m.name FROM photos p LEFT JOIN photo_versions v ON v.photo_id=p.id LEFT JOIN managed_originals m ON m.photo_id=coalesce(v.original_id,p.id) LEFT JOIN photo_notes n ON n.photo_id=p.id LEFT JOIN history h ON p.path LIKE '%.cr3' AND h.photo_id=p.id AND h.seq=p.cursor ";
         private const string VisiblePhotos="p.id NOT IN (SELECT photo_id FROM removed_photos)";
 
         private Dictionary<string,object> CatalogPhoto(object[] row)
@@ -325,6 +338,9 @@ namespace AIPhotoStudio
             var photo=json.Deserialize<Dictionary<string,object>>((string)row[2]);
             string path=(string)row[1];
             photo["id"]=row[0];photo["name"]=path.Substring(path.LastIndexOf('\\')+1);
+            photo["originalId"]=row[9]??row[0];photo["versionName"]=row[10]??"";
+            string name=(string)(row[11]??photo["name"]);
+            photo["name"]=row[10]==null?name:Path.GetFileNameWithoutExtension(name)+" · "+row[10]+Path.GetExtension(name);
             photo["folder"]=WorkspacePaths.DirectoryOf(path);photo["path"]=path;
             photo["favorite"]=(long)row[3]!=0;photo["revision"]=row[4];
             photo["hasEdits"]=(long)row[6]!=0;

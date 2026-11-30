@@ -136,7 +136,7 @@ namespace AIPhotoStudio
         }
         internal static bool NeedsRangeReference(MaskSet set,IDictionary<string,double> values)
         {
-            return set!=null&&set.layers.Any(layer=>RangeKind(layer.kind)&&ToneNames.Any(key=>Val(values,ToneKey(layer.slot,key),0)!=0));
+            return set!=null&&set.layers.Any(layer=>ToneNames.Any(key=>Val(values,ToneKey(layer.slot,key),0)!=0)&&UsesRangeOperand(set,layer.slot));
         }
     }
 }

@@ -18,6 +18,7 @@ namespace AIPhotoStudio
         }
 
         internal static bool UsesBrushV6(Stroke stroke){return stroke is EdgeStroke;}
+        internal static bool UsesSoftEdge(Stroke stroke){var s=stroke as EdgeStroke;return s!=null&&s.Plane.Soft;}
 
         private sealed class EdgePlane
         {
@@ -25,26 +26,27 @@ namespace AIPhotoStudio
             private readonly byte[] bytes;
             private readonly int width,height,left,top,columns,rows;
             internal readonly string Source;
+            internal readonly bool Soft;
             private int U16(int offset){return bytes[offset]|bytes[offset+1]<<8;}
             internal EdgePlane(string encoded)
             {
-                if(encoded==null||encoded.Length<60||encoded.Length>4*((Header+768*768/8+2)/3))
+                if(encoded==null||encoded.Length<60||encoded.Length>4*((Header+768*768+2)/3))
                     throw new InvalidDataException("贴边笔迹尺寸无效。");
                 try{bytes=Convert.FromBase64String(encoded);}catch(FormatException){throw new InvalidDataException("贴边笔迹编码无效。");}
                 if(bytes.Length<Header)throw new InvalidDataException("贴边笔迹数据不完整。");
                 Source=Convert.ToBase64String(bytes,0,32);
-                width=U16(32);height=U16(34);left=U16(36);top=U16(38);columns=U16(40);rows=U16(42);
+                Soft=(U16(32)&0x8000)!=0;width=U16(32)&0x7fff;height=U16(34);left=U16(36);top=U16(38);columns=U16(40);rows=U16(42);
                 if(width<1||width>768||height<1||height>768||columns<1||rows<1||
-                    left+columns>width||top+rows>height||bytes.Length!=Header+(columns*rows+7)/8)
+                    left+columns>width||top+rows>height||bytes.Length!=Header+(Soft?columns*rows:(columns*rows+7)/8))
                     throw new InvalidDataException("贴边选区超出原片取样范围。");
             }
-            internal bool Contains(double nx,double ny)
+            internal double Weight(double nx,double ny)
             {
                 int x=(int)Clamp(Math.Floor(nx*width),0,width-1)-left;
                 int y=(int)Clamp(Math.Floor(ny*height),0,height-1)-top;
-                if(x<0||y<0||x>=columns||y>=rows)return false;
+                if(x<0||y<0||x>=columns||y>=rows)return 0;
                 int bit=y*columns+x;
-                return (bytes[Header+(bit>>3)]&(1<<(bit&7)))!=0;
+                return Soft?bytes[Header+bit]/255.0:(bytes[Header+(bit>>3)]>>(bit&7))&1;
             }
         }
 

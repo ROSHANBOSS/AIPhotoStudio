@@ -5,26 +5,29 @@ import {CameraPoster,DetailLayer,ViewNavigator} from './detail-view';
 import type {GradientPreview} from './gradient';
 import type {RangePreview} from './range-mask';
 import type {AreaDraft} from './area-tools';
+import type {DraftView} from './editing-drafts';
 
-type Frame = {id: string; key: string; space: string; sequence: number; value: Preview};
+type Frame = {id: string; key: string; space: string; revision:number; sequence: number; value: Preview};
 type PreviewJob = {id: string; key: string; space: string; family: string; sequence: number; args: Args; method: string; interactive: boolean; canonical:boolean};
-type Lane = {running:boolean; pending:PreviewJob|null; lastSent:number; timer?:number};
+type Lane = {running:boolean; pending:PreviewJob|null; lastSent:number; timer?:number; document?:string};
 
-export function usePreview(photoId: string | null, revision: number, values?: Values, original = false, maxEdge = 1400, strokes?:BrushStroke[], gesture?:number, settling=false,maskSlot=0,frameView:'source'|'output'|'default'='default',layoutKey='',gradient?:GradientPreview|RangePreview,clipping=0,bypassMaskSlot?:number,areas?:AreaDraft) {
+export function usePreview(photoId: string | null, revision: number, values?: Values, original = false, maxEdge = 1400, strokes?:BrushStroke[], gesture?:number, settling=false,maskSlot=0,frameView:'source'|'output'|'default'='default',layoutKey='',gradient?:GradientPreview|RangePreview,clipping=0,bypassMaskSlot?:number,areas?:AreaDraft,dragRgb=true) {
   const [frame, setFrame] = useState<Frame | null>(null);
   const [failure, setFailure] = useState<{key: string; text: string} | null>(null);
   const [attempt, setAttempt] = useState(0);
   const geometry=useRef({strokes, serial:0});
   if(geometry.current.strokes!==strokes)geometry.current={strokes,serial:geometry.current.serial+1};
   const space=frameView+'/'+layoutKey;
-  const family=JSON.stringify([photoId,revision,maxEdge,original,geometry.current.serial,strokes||gradient?maskSlot:null,attempt,gesture??null,settling,Object.keys(values||{}).sort(),space,gradient,clipping,bypassMaskSlot,areas]);
+  const family=JSON.stringify([photoId,revision,maxEdge,original,geometry.current.serial,strokes||gradient?maskSlot:null,attempt,gesture??null,settling,Object.keys(values||{}).sort(),space,gradient,clipping,bypassMaskSlot,areas,gesture!==undefined&&dragRgb]);
   const key=family+JSON.stringify(values || null);
   const desired=useRef({key,family});
   desired.current={key,family};
-  const lanes=useRef<{drag:Lane; exact:Lane}>({
-    drag:{running:false,pending:null,lastSent:-Infinity},exact:{running:false,pending:null,lastSent:-Infinity}
+  const lanes=useRef<{drag:Lane; exact:Lane; nextDocument:Lane}>({
+    drag:{running:false,pending:null,lastSent:-Infinity},exact:{running:false,pending:null,lastSent:-Infinity},
+    nextDocument:{running:false,pending:null,lastSent:-Infinity}
   });
   const sequence=useRef(0);
+  const dragQuality=useRef({average:32, gesture:undefined as number|undefined, edge:320, photo:''});
   const canonical=useRef<Frame|null>(null);
   const mounted = useRef(true);
   useEffect(() => {
@@ -39,12 +42,19 @@ export function usePreview(photoId: string | null, revision: number, values?: Va
     const interactive=gesture!==undefined;
     // A drag samples the same native recipe at a smaller edge. Fit, zoom, proposals,
     // restored history and the settled photo always use the requested full-size path.
-    const edge=interactive?Math.min(maxEdge,320):maxEdge;
+    const quality=dragQuality.current;
+    if(quality.photo!==photoId){quality.photo=photoId;quality.average=32;quality.gesture=undefined;quality.edge=320;}
+    if(interactive&&quality.gesture!==gesture){
+      quality.gesture=gesture;
+      if(quality.average>68)quality.edge=quality.edge===320?256:192;
+      else if(quality.average<25)quality.edge=quality.edge===192?256:320;
+    }
+    const edge=interactive?Math.min(maxEdge,quality.edge):maxEdge;
     const args:Args={id:photoId,revision,maxEdge:edge};
     if(!original&&clipping)args.clipping=clipping;
     if(bypassMaskSlot!==undefined)args.bypassMaskSlot=bypassMaskSlot;
     if(frameView!=='default')args.frameView=frameView;
-    if(interactive)args.profile='interactive';
+    if(interactive){args.profile='interactive';args.lumaOnly=!dragRgb;}
     if(areas)Object.assign(args,areas);
     else if(strokes!==undefined||gradient){
       if(strokes!==undefined)args.strokes=strokes;
@@ -54,7 +64,16 @@ export function usePreview(photoId: string | null, revision: number, values?: Va
     if (values && Object.keys(values).length) args.values = values;
     const job:PreviewJob={id:photoId,key,space,family,args,sequence:++sequence.current,method:strokes!==undefined||gradient||areas?'localPreview':'preview',
       interactive,canonical:!interactive&&!values&&strokes===undefined&&!gradient&&!areas&&bypassMaskSlot===undefined};
-    const lane=interactive?lanes.current.drag:lanes.current.exact;
+    const {drag,exact,nextDocument}=lanes.current;
+    const documentKey=photoId+'@'+revision;
+    // Keep edits within the same revision coalesced. A new selection or undo can
+    // start its exact frame while an obsolete reply is still in transit.
+    let lane=interactive?drag:exact;
+    if(!interactive){
+      if(nextDocument.running&&nextDocument.document===documentKey)lane=nextDocument;
+      else if(exact.running&&exact.document!==documentKey&&!nextDocument.running)lane=nextDocument;
+      exact.pending=null;nextDocument.pending=null;
+    }
     // Each lane owns one native request and only the latest pending input. Separating
     // the two lets a final render start as soon as the committed revision arrives.
     function pump(){
@@ -67,16 +86,34 @@ export function usePreview(photoId: string | null, revision: number, values?: Va
       }
       const next=lane.pending;
       lane.pending=null; lane.running=true; lane.lastSent=performance.now();
+      lane.document=next.id+'@'+next.args.revision;
       void invoke<Preview>(next.method,next.args).then(result=>{
+        if(next.interactive&&dragQuality.current.photo===next.id){
+          const elapsed=performance.now()-lane.lastSent;
+          dragQuality.current.average=.7*dragQuality.current.average+.3*elapsed;
+          if(elapsed>85 && next.args.maxEdge===dragQuality.current.edge){
+            dragQuality.current.edge=elapsed>150?192:Math.max(192,dragQuality.current.edge-64);
+            if(lane.pending)(lane.pending as PreviewJob).args.maxEdge=dragQuality.current.edge;
+          }
+        }
         if(typeof result?.image!=='string'||!/^data:image\/(?:jpeg|jpg|png|webp);base64,/i.test(result.image))throw Error('未能读取这张照片的预览。');
         if(!mounted.current || (desired.current.key!==next.key && !(next.interactive&&desired.current.family===next.family)))return;
-        const delivered={id:next.id,key:next.key,space:next.space,sequence:next.sequence,value:result};
-        if(next.canonical)canonical.current=delivered;
+        const delivered={id:next.id,key:next.key,space:next.space,revision:Number(next.args.revision),sequence:next.sequence,value:result};
+        if(next.canonical&&(!canonical.current||canonical.current.sequence<next.sequence))canonical.current=delivered;
         setFrame(previous=>!previous||previous.sequence<delivered.sequence?delivered:previous);
         setFailure(null);
       }).catch(error=>{
         if(mounted.current&&desired.current.key===next.key)setFailure({key:next.key,text:messageOf(error)});
-      }).finally(()=>{lane.running=false;pump();});
+      }).finally(()=>{
+        lane.running=false;
+        if(!next.interactive&&!lane.pending){
+          const other=lane===exact?nextDocument:exact;
+          if(other.pending&&other.pending.key===desired.current.key&&other.document!==other.pending.id+'@'+other.pending.args.revision){
+            lane.pending=other.pending;other.pending=null;
+          }
+        }
+        pump();
+      });
     }
     const submit=()=>{lane.pending=job;pump();};
     // Deferred previews for full-resolution proposal/brush edits coalesce separately.
@@ -89,7 +126,7 @@ export function usePreview(photoId: string | null, revision: number, values?: Va
   const displayed=frame?.id===photoId&&frame?.space===space&&(!areas||frame.key===key) ? frame : null;
   const current=!settling&&!values&&strokes===undefined&&!gradient&&!areas&&saved?.key===key?saved:displayed;
   return {
-    image: current?.value || null, clipping, bypassMaskSlot,
+    image: current?.value || null, clipping, bypassMaskSlot, sameRevision:current?.revision===revision,
     // A committed native tile carries its own revision. Request it alongside the overview when a canvas is visible.
     revision,detailReady:!!current&&!settling&&!values&&strokes===undefined&&!gradient&&!areas&&gesture===undefined&&failure?.key!==key,
     ready: !!photoId && !settling && gesture===undefined && current?.key === key,
@@ -130,36 +167,46 @@ function thumbnail(photo: Photo): Promise<string> {
   else thumbQueue.push(run!);
   return request;
 }
-export function Thumb({photo}: {photo: Photo}) {
+export function Thumb({photo, editing=false}: {photo: Photo; editing?: boolean}) {
   const holder = useRef<HTMLSpanElement>(null);
-  const [url, setUrl] = useState('');
+  const [frame,setFrame]=useState<{key:string;url:string}|null>(null);
+  const source=JSON.stringify([photo.id,photo.path,photo.selectedRawFrame]);
+  const key=JSON.stringify([source,photo.revision]);
+  const url=frame?.key===key?frame.url:'';
+  const previousSource=useRef('');
   useEffect(() => {
     let live = true;
-    setUrl('');
-    const load = () => { thumbnail(photo).then(src => { if (live) setUrl(src); }).catch(() => {}); };
+    const updating=previousSource.current===source;
+    previousSource.current=source;
+    let timer:number|undefined;
+    const load = () => { thumbnail(photo).then(url => { if (live) setFrame({key,url}); }).catch(() => {}); };
+    // Prioritize the edited canvas over its filmstrip thumbnail. Never display a
+    // thumbnail from an earlier revision (which may predate a privacy mask).
+    const visible=()=>{if(editing&&updating)timer=window.setTimeout(load,240);else load();};
     let observer: IntersectionObserver | undefined;
     if (holder.current && 'IntersectionObserver' in window) {
       observer = new IntersectionObserver(entries => {
-        if (entries.some(entry => entry.isIntersecting)) { observer?.disconnect(); load(); }
+        if (entries.some(entry => entry.isIntersecting)) { observer?.disconnect(); visible(); }
       }, {rootMargin: '90px'});
       observer.observe(holder.current);
-    } else load();
-    return () => { live = false; observer?.disconnect(); };
-  }, [photo.id, photo.path,photo.selectedRawFrame,photo.revision]);
+    } else visible();
+    return () => { live = false; observer?.disconnect();window.clearTimeout(timer); };
+  }, [photo.id, photo.path,photo.selectedRawFrame,photo.revision,editing]);
   return <span className="thumb" ref={holder}>
     {url ? <img alt="" src={url} draggable={false}/> : <span className="thumb-placeholder"><Icon name="photo"/><small>{formatOf(photo)}</small></span>}
   </span>;
 }
 
-export type ViewCommand = {action: 'fit' | 'actual' | 'in' | 'out'; serial: number};
+export type ViewCommand = {action: 'fit' | 'actual' | 'compareDetail' | 'in' | 'out'|'resume'; serial: number;view?:DraftView;id?:string};
 type Point = {x: number; y: number};
 type CanvasProps = {
   photo: Photo; edited: ReturnType<typeof usePreview>; original: ReturnType<typeof usePreview>;
   compare: boolean; peek: boolean; command: ViewCommand; onZoom: (percent: number) => void;
   transient: string; picker?: (x: number, y: number) => void; pickerOverlay?:React.ReactNode; pickerImage?:Preview|null;
   overlay?:React.ReactNode; neutral?:boolean;detailSourceView?:boolean;detailEnabled?:boolean;cameraPoster?:boolean;
+  draftKey?:string;recordView?:(key:string,view:DraftView)=>void;
 };
-export function PhotoCanvas({photo, edited, original, compare, peek, command, onZoom, transient, picker, pickerOverlay,pickerImage,overlay,neutral=false,detailSourceView=false,detailEnabled=false,cameraPoster=false}: CanvasProps) {
+export function PhotoCanvas({photo, edited, original, compare, peek, command, onZoom, transient, picker, pickerOverlay,pickerImage,overlay,neutral=false,detailSourceView=false,detailEnabled=false,cameraPoster=false,draftKey,recordView}: CanvasProps) {
   const stage = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLDivElement>(null);
   const drag = useRef<{origin: Point; initial: Point; pointer: number} | null>(null);
@@ -177,6 +224,7 @@ export function PhotoCanvas({photo, edited, original, compare, peek, command, on
   const scale = fit * factor;
   const density=window.devicePixelRatio||1;
   const imageW = width * scale, imageH = height * scale;
+  const restored=useRef(-1);
   useLayoutEffect(() => {
     if (!stage.current) return;
     const update = () => { const r = stage.current!.getBoundingClientRect(); setSize({w: r.width, h: r.height}); };
@@ -196,10 +244,25 @@ export function PhotoCanvas({photo, edited, original, compare, peek, command, on
     setPan(boundedPan({x: anchor.x - (anchor.x - pan.x) * ratio, y: anchor.y - (anchor.y - pan.y) * ratio}, next));
   };
   useEffect(() => {
+    if(command.action==='resume')return;
     if (command.action === 'fit') { setPan({x: 0, y: 0}); setFactor(1); }
-    else if (command.action === 'actual') zoom(1 / (fit*density));
+    else if (command.action === 'actual'||command.action==='compareDetail'){
+      zoom(1 / (fit*density));if(command.action==='compareDetail')setSplit(50);
+    }
     else zoom(factor * (command.action === 'in' ? 1.25 : .8));
   }, [command.serial]);
+  useLayoutEffect(()=>{
+    const v=command.view;
+    if(command.action!=='resume'||restored.current===command.serial||!v||photo.id!==command.id||!size.w||!size.h)return;
+    if(width!==v.width||height!==v.height||detailSourceView!==v.source)return;
+    restored.current=command.serial;
+    const next=v.fit?1:clamp(v.zoom/(density*fit),.05/fit,8/fit);
+    setFactor(next);setPan(boundedPan({x:(.5-v.x)*width*fit*next,y:(.5-v.y)*height*fit*next},next));
+  },[command.serial,size.w,size.h,width,height,detailSourceView]);
+  useEffect(()=>{
+    if(draftKey&&size.w&&size.h)recordView?.(draftKey,{x:clamp(.5-pan.x/imageW,0,1),y:clamp(.5-pan.y/imageH,0,1),
+      zoom:scale*density,fit:factor===1,width,height,source:detailSourceView});
+  },[draftKey,pan.x,pan.y,scale,density,width,height,detailSourceView,size.w,size.h]);
   useEffect(() => {
     const el = stage.current;
     if (!el) return;
@@ -212,13 +275,18 @@ export function PhotoCanvas({photo, edited, original, compare, peek, command, on
     el.addEventListener('wheel', wheel, {passive: false});
     return () => el.removeEventListener('wheel', wheel);
   }, [factor, pan, fit, size]);
+  const visibleLeft=Math.max(0,(imageW-size.w)/2-pan.x);
+  const visibleRight=Math.min(imageW,(imageW+size.w)/2-pan.x);
+  const visibleSpan=Math.max(1,visibleRight-visibleLeft);
+  const imageSplit=100*(visibleLeft+visibleSpan*split/100)/imageW;
+  const gripY=clamp(imageH/2-pan.y,Math.min(16,imageH/2),Math.max(imageH-16,imageH/2));
   const changeSplit = (clientX: number) => {
     const r = canvas.current?.getBoundingClientRect();
-    if (r) setSplit(clamp((clientX - r.left) * 100 / r.width, 0, 100));
+    if (r) setSplit(clamp((clientX-r.left-visibleLeft)*100/visibleSpan,0,100));
   };
   const source = pickerImage!==undefined?pickerImage:neutral ? (original.ready?original.image:null) : peek && original.ready ? original.image : edited.image;
   const activeFrame=neutral?original:edited;
-  const detail=detailEnabled&&pickerImage===undefined&&scale*density>=.995&&Math.max(width,height)>2048&&size.w>0&&size.h>0;
+  const detail=detailEnabled&&pickerImage===undefined&&scale*density>=.995&&!!source&&(width>source.width||height>source.height)&&size.w>0&&size.h>0;
   const detailProps={id:photo.id,revision:edited.revision,width,height,scale,pan,stage:size,sourceView:detailSourceView};
   return <div className={'photo-stage' + (dragging ? ' dragging' : '') + (picker ? ' picking' : '')} ref={stage}
     onPointerDown={e => {
@@ -232,18 +300,20 @@ export function PhotoCanvas({photo, edited, original, compare, peek, command, on
     }}
     onPointerUp={() => { drag.current = null; setDragging(false); }}
     onPointerCancel={() => { drag.current = null; setDragging(false); }}
-    onDoubleClick={() => { if (picker) return; if (Math.abs(factor - 1) < .001) zoom(1 / (fit*density)); else {setFactor(1); setPan({x: 0, y: 0});} }}>
+    onDoubleClick={e => { if (picker||(e.target as Element).closest('button')) return;
+      const r=e.currentTarget.getBoundingClientRect();
+      if (Math.abs(factor - 1) < .001) zoom(1 / (fit*density),{x:e.clientX-r.left-r.width/2,y:e.clientY-r.top-r.height/2}); else {setFactor(1); setPan({x: 0, y: 0});} }}>
     {source && <div ref={canvas} className="image-plane" style={{width: imageW, height: imageH, left: 'calc(50% + ' + pan.x + 'px)', top: 'calc(50% + ' + pan.y + 'px)'}}
       onClick={e => { if (!picker) return; const r = e.currentTarget.getBoundingClientRect(); picker(clamp((e.clientX-r.left)/r.width,0,1), clamp((e.clientY-r.top)/r.height,0,1)); }}>
       <img className="main-image" src={source.image} alt={photo.name} draggable={false}/>
       {detail&&(neutral||peek?original.detailReady:edited.detailReady)&&<DetailLayer {...detailProps} original={neutral||peek} clipping={neutral||peek?0:edited.clipping} bypassMaskSlot={neutral||peek?undefined:edited.bypassMaskSlot} onPhase={setDetailPhase}/>}
       {!compare&&!peek&&!picker&&overlay}
       {!compare&&!peek&&picker&&pickerOverlay}
-      {compare && !peek && original.ready && original.image && <>
-        <img className="before-image" src={original.image.image} alt="原片" draggable={false} style={{clipPath: 'inset(0 ' + (100-split) + '% 0 0)'}}/>
-        {detail&&original.detailReady&&<DetailLayer {...detailProps} original clip={split}/>}
+      {compare && !peek && original.sameRevision && original.image && <>
+        <img className="before-image" src={original.image.image} alt="原片" draggable={false} style={{clipPath: 'inset(0 ' + (100-imageSplit) + '% 0 0)'}}/>
+        {detail&&original.detailReady&&<DetailLayer {...detailProps} original clip={imageSplit}/>}
         <span className="compare-tag before-tag">原片</span><span className="compare-tag after-tag">调整后</span>
-        <div className="wipe-line" style={{left: split + '%'}}><button type="button" className="wipe-grip" aria-label="移动前后对比分界线" title="拖动或用左右方向键移动"
+        <div className="wipe-line" style={{left: imageSplit + '%'}}><button type="button" className="wipe-grip" style={{top:gripY}} aria-label="移动前后对比分界线" title="拖动或用左右方向键移动"
           role="slider" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(split)}
           onPointerDown={e => { e.stopPropagation(); e.currentTarget.setPointerCapture(e.pointerId); wipe.current = true; }}
           onPointerMove={e => { if (wipe.current) {e.stopPropagation(); changeSplit(e.clientX);} }}
