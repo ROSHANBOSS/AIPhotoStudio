@@ -2,7 +2,15 @@
 
 [简体中文](roadmap.md) · [Home](../README.en.md) · [Measurements and limitations](../CHANGELOG.md)
 
-## Four proposals under consideration
+## Editing quality comes first
+
+- **Skin and spot retouching.** Make selected spots visibly less prominent while preserving surrounding texture and any moles or freckles the user chooses to keep.
+- **Face and body shaping.** Improve the range and feel of jaw and waist adjustments. Check hair, earrings, clothing edges, straight background lines and nearby people in group photos.
+- **Color and local light.** Focus on backlit portraits, indoor color casts and local fill light, with natural skin tones and clean mask transitions.
+
+These are development priorities. Compare actual exports with their originals at the same crop and scale on photos cleared for publication. Check untouched areas as well. Publish portrait comparisons when the improvement is both visible and natural.
+
+## Other proposals for personal use
 
 Items 89–92 have no committed release date. The first two address losing files during a move and overlooking private text when sharing. The others cover time spent matching faces or repeating exports.
 
