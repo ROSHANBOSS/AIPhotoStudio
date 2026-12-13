@@ -32,6 +32,7 @@ assert.equal(english('红色 · 色相（°）选项'),'Red · Hue (°) options'
 assert.equal(english('人物 2 · 收腰 +4 → 0，人物 2 · 收肩 -1 → +2'),'Person 2 · Narrow waist +4 → 0, Person 2 · Narrow shoulders -1 → +2');
 assert.equal(english('全图绿色通道 · 此点影响 53%'),'Green channel · 53% influence at this point');
 assert.equal(english('已保存 · 1 笔'),'Saved · 1 stroke');
+assert.equal(english('使用唇色 #BC3456'),'Use lip colour #BC3456');
 assert.equal(english('衣物名称由用户决定'),'衣物名称由用户决定');
 
 // Optionally inspect every generated parameter name from a built Windows app,

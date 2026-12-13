@@ -7,6 +7,98 @@ import {canvas} from './i18n-editing-canvas';
 import * as roadPeople from './i18n-road-people';
 
 export const strings: Record<string,string> = {
+  '自由点曲线':'Point curve',
+  '在固定曲线之后调整。点图选坐标，再应用。输入为 1 至 254，输出为 0 至 255。每个通道最多五点。':'Applied after fixed anchors. Pick a point and apply it. Input 1–254, output 0–255. Up to five points per channel.',
+  '自由点坐标':'Point curve coordinates',
+  '新增点':'New point',
+  '输入坐标':'Input value',
+  '输出坐标':'Output value',
+  '所选点已锁定。':'The selected point is locked.',
+  '同一输入只能有一个点。':'Choose a different input value.',
+  '请输入范围内的整数。':'Enter a whole number within the range.',
+  '存在重复输入，按参数编号使用第一点。请移走或删除重叠点。':'Duplicate inputs use the first point in slot order. Move or delete the duplicate.',
+  '更新自由点':'Update point',
+  '添加自由点':'Add point',
+  '删除自由点':'Remove point',
+  '节点参数与锁定':'Point settings and locks',
+  '应用自由点':'Apply curve point',
+  '自由点曲线需要第 40 版交换配方。':'Point curves require recipe version 40.',
+  '自由点坐标必须为整数。':'Point curve coordinates must be integers.',
+  '请重新选择同一张原片的两个不同版本。':'Select two different versions of the same original.',
+  '当前选项不能跨版本恢复。':'This setting cannot be restored across versions.',
+  '两个版本的人脸定位不同，无法恢复五官设置。':'Face geometry changed. Facial adjustments cannot be restored.',
+  '请一起恢复同一节点的两个坐标。':'Restore both coordinates of the same point together.',
+  '请一起恢复构图设置。':'Restore the framing settings together.',
+  '两个版本的所选设置相同。':'The selected settings are identical.',
+  '恢复选中的版本设置':'Restore selected version settings',
+  '按组恢复设置':'Restore settings by group',
+  '仅修改当前编辑的版本。右边数值来自':'Only the version being edited changes. Values on the right are from',
+  '。构图和同一点坐标分别联动。蒙版、资源及不同定位的人脸不参与恢复。':'. Framing settings and point pairs stay together. Masks, assets and mismatched faces are excluded.',
+  '可比较的设置相同。':'Comparable settings are identical.',
+  '定位不同':'Different geometry',
+  '恢复到当前版本':'Restore to current version',
+  "保留点外沿过渡": "Keep point feathering",
+  "薄纱与拖尾提层次": "Enhance veils and trains",
+  "压低地面反光": "Reduce floor reflections",
+  "使用唇色": "Use lip colour",
+  "预览": "Preview",
+  "初始": "Initial",
+  "已应用": "Applied",
+  "左颊": "Left cheek",
+  "右颊": "Right cheek",
+  "痘印参数已锁定": "Acne mark controls are locked",
+  "将红痘印、凸痘亮边和暗影设为当前柔和淡斑总量，分区上限仅限制淡斑。": "Match red marks, raised edges and shadows to the current gentle fade strength. Regional limits apply only to fading.",
+  "痘印与淡斑同强度": "Match acne marks to spot fading",
+  "痘印也调到": "Set acne marks to",
+  "保留核心不变，向外减弱淡斑。当前过渡到": "Keep the centre unchanged and taper the effect out to",
+  "倍半径。": "times the radius.",
+  "自由比例 ·": "Free aspect ratio ·",
+  "当前边界或锁定设置无法提供此取景": "This crop is unavailable with the current bounds or locks",
+  "· 建议": "· Suggested",
+  "人脸定位已变化，重新配对": "Face landmarks changed. Match again",
+  "已手动配对 · 修改": "Manually matched · Edit",
+  "已分开 · 重新配对": "Unlinked · Match again",
+  "校正人脸与身体配对": "Match a face to a body",
+  "的身体 ·": "’s body ·",
+  "当前人脸": "Current face",
+  "未配对": "Unmatched",
+  "。选择同一个人的脸，原有滑块分别留在原部位。": ". Select the face that goes with this body. Each adjustment stays on its original area.",
+  "选择要配对的人脸": "Choose a face",
+  "应用后，人物": "After applying, person",
+  "将与这张脸分开。不会自动对调另一张脸。": "will be unlinked from this face. The other face will stay as it is.",
+  "已忽略的脸需先恢复才能选择。": "Restore an ignored face before selecting it.",
+  "应用配对": "Apply match",
+  "分开脸和身体": "Unlink face and body",
+  "恢复全部自动配对": "Restore all automatic matches",
+  "手臂遮住两侧外腰。可观察袖间露出的衣缘或敞开衣襟，袖子外侧保持原位。": "Both sides of the waist are covered by arms. Check the visible fabric between the sleeves or along an open jacket. Outer sleeve edges stay in place.",
+  "识别已取消。": "Detection cancelled.",
+  "牙齿": "Teeth",
+  "未核实的部位": "Unverified area",
+  "定位不明确，已暂停自动调整，可手绘修正。": "Landmarks are uncertain. Automatic adjustment is paused. Refine with the brush.",
+  "核对重叠范围": "Check overlapping areas",
+  "贴唇": "Follow lips",
+  "查找范围": "Search area",
+  "全脸": "Full face",
+  "画面左颊": "Cheek on image left",
+  "画面右颊": "Cheek on image right",
+  "取消全选": "Clear selection",
+  "已记住": "Saved",
+  "处，未修改照片。": "spots. Photo unchanged.",
+  "横": "Horizontal",
+  "% · 纵": "% · Vertical",
+  "加入保留点": "Add a keep point",
+  "跳过": "Skip",
+  "按外观筛选 ·": "Filter by appearance ·",
+  "按亮度、颜色与方向分组。痣和毛发需要逐处核对。点编号可单独调整。": "Grouped by brightness, colour and direction. Check moles and hair individually. Select a number to edit a spot.",
+  "选中": "Selected",
+  "当前范围没有找到可靠的小瑕疵候选。": "No reliable small blemishes found in this area.",
+  "手点深斑": "Mark a dark spot",
+  "处，新增保留": "spots, new keep points",
+  "保留强度": "Protection strength",
+  "白色短线标出分界。百分比从收束起点算起，调整起止点时分界同步移动。": "Short white lines show the split. Its position is measured from the start of the taper and follows changes to both endpoints.",
+  "衣缘起点": "Garment edge start",
+  "袖口止点": "Cuff end",
+  "常规": "Standard",
   ...manual, ...masks, ...portrait, ...native, ...errors, ...canvas,...roadPeople.strings,
   '青色': 'Aqua',
   '曝光': 'Exposure',
@@ -22,6 +114,8 @@ export const strings: Record<string,string> = {
 // Native controls transmit group and channel as a single label. Build complete
 // English labels so number fields, history and accessible names agree.
 for(const channel of ['红','绿','蓝','RGB']){
+  for(let i=1;i<=5;i++)for(const [zh,en] of [['输入','input'],['输出','output']])
+    strings[channel+' · 自由点 '+i+' '+zh]=(strings[channel]??channel)+' · Point '+i+' '+en;
   for(const value of [25,50,75])strings[channel+' · '+value+'%']=(strings[channel]??channel)+' · '+value+'%';
 }
 for(const channel of ['红色','橙色','黄色','绿色','青色','蓝色','紫色','洋红','阴影','中间调','高光']){
@@ -36,7 +130,7 @@ function region(name:string):string {
   if(strings[name])return strings[name];
   const resource=/^(蒙版资源|人体资源|分区资源)\s*(\d+)$/.exec(name);
   if(resource)return ({'蒙版资源':'Mask asset','人体资源':'Body asset','分区资源':'Segmentation asset'} as Record<string,string>)[resource[1]]+' '+resource[2];
-  const numbered=/^(人物|人脸|手绘蒙版|线性渐变|径向渐变|颜色范围|亮度范围|抠图背景|虚化背景|背景布|头发|衣服|上装|下装|镜片反光|精细衣料|脸颈与手臂)\s*(\d+)$/.exec(name);
+  const numbered=/^(人物|人脸|手绘蒙版|线性渐变|径向渐变|颜色范围|亮度范围|抠图背景|虚化背景|独立虚化|背景布|头发|衣服|上装|下装|镜片反光|精细衣料|脸颈与手臂)\s*(\d+)$/.exec(name);
   if(numbered)return label(numbered[1])+' '+numbered[2];
   const person=/^(人物|人脸)\s*(\d+)\s*·\s*(.+)$/.exec(name);
   return person?label(person[1])+' '+person[2]+' · '+region(person[3]):name;
@@ -45,6 +139,7 @@ const plural=(n:string,word:string)=>n+' '+word+(n==='1'?'':'s');
 const changes=(rows:string)=>rows.split('，').map(row=>row.replace(/^(.+?)\s+([+−\d.-]+)\s*→\s*([+−\d.-]+)$/,
   (_match,control:string,from:string,to:string)=>region(control)+' '+from+' → '+to)).join(', ');
 export const patterns: Array<[RegExp,(...groups:string[])=>string]> = [
+  [/^使用唇色 (#[A-Fa-f0-9]{6})$/,hex=>'Use lip colour '+hex],
   ...roadPeople.patterns,
   [/^(.+\s+[+−\d.-]+\s*→\s*[+−\d.-]+)$/, changes],
   [/^(.+?)(参数选项|选项|数值|的锁定与历史)$/, (control,suffix)=>region(control)+' '+label(suffix)],

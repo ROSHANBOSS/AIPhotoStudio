@@ -61,6 +61,12 @@ namespace AIPhotoStudio
                 previous.Skip(set.primary.Length).Any(s=>s.kind=="sampleRepair")))label="调整取样修复污点";
             if(slot==0&&(set.primary.Skip(previous.Length).Any(s=>s.kind=="redEye")||
                 previous.Skip(set.primary.Length).Any(s=>s.kind=="redEye")))label="调整单眼红眼修正";
+            if(slot==0&&(set.RequiresMask20||previous.Any(s=>LocalEdits.FrequencyBrush(s.kind)))){
+                var before=previous.Where(s=>LocalEdits.FrequencyBrush(s.kind));
+                var after=set.primary.Where(s=>LocalEdits.FrequencyBrush(s.kind));
+                if(!before.Select(s=>s.kind).SequenceEqual(after.Select(s=>s.kind))||
+                   !before.Select(s=>s.strength).SequenceEqual(after.Select(s=>s.strength)))label="人像分频与中性灰笔迹";
+            }
             if(args.TryGetValue("values",out raw) && raw!=null)
             {
                 foreach(var pair in Map(raw))
@@ -97,7 +103,12 @@ namespace AIPhotoStudio
             using(var open=new OpenFileDialog{Title=L("导入 3D LUT","Import 3D LUT"),Filter=L("Cube 调色文件|*.cube","Cube LUT|*.cube"),CheckFileExists=true})
             {
                 if(open.ShowDialog(owner)!=DialogResult.OK)return Snapshot();
+#if !STABLE
+                var patch=Imaging.ImportCubeWithInput(open.FileName,Path.Combine(channelDirectory,"Presets","LUT"),
+                    args.ContainsKey("lutInputSpace")?TextOf(args,"lutInputSpace"):"srgb");
+#else
                 var patch=Imaging.ImportCube(open.FileName,Path.Combine(channelDirectory,"Presets","LUT"));
+#endif
                 return CommitPatch(args,patch,"导入 LUT · "+Path.GetFileNameWithoutExtension(open.FileName));
             }
         }
@@ -193,7 +204,7 @@ namespace AIPhotoStudio
                 {
                     string content=TextOf(item,"content");
                     if(!pair.Key.StartsWith("body:",StringComparison.Ordinal) || pair.Key.Length!=69 || content.Length<22424 ||
-                        content.Length>4*((BodyAssets.MaxBytes+2)/3) || content.Length%4!=0)
+                        content.Length>4*((BodyAssets.PortableMaxBytes+2)/3) || content.Length%4!=0)
                         throw new InvalidDataException("人体资源指纹或编码长度无效。");
                     hash="body:"+BodyAssets.ResourceHash(BodyAssets.Import(Convert.FromBase64String(content),pair.Key.Substring(5)));
                 }
@@ -206,6 +217,11 @@ namespace AIPhotoStudio
                     byte[] bytes=Convert.FromBase64String(content);
                     if(schema<12&&bytes.Length>=4&&bytes[0]=='P'&&bytes[1]=='S'&&bytes[2]=='L'&&bytes[3]=='3')
                         throw new InvalidDataException("人脸保留标记需要第 12 版交换配方。");
+                    if(schema<27&&bytes.Length>=4&&(bytes[0]=='P'||bytes[0]=='V')&&bytes[1]=='S'&&bytes[2]=='L'&&bytes[3]=='7')throw new InvalidDataException("斑缘融合需要第 27 版交换配方。");
+                    if(schema<28&&bytes.Length>=4&&(bytes[0]=='P'||bytes[0]=='V')&&bytes[1]=='S'&&bytes[2]=='L'&&bytes[3]=='8')throw new InvalidDataException("保纹点修需要第 28 版交换配方。");
+                    if(schema<26&&bytes.Length>=4&&(bytes[0]=='P'||bytes[0]=='V')&&bytes[1]=='S'&&bytes[2]=='L'&&bytes[3]=='6')throw new InvalidDataException("自适应点修需要第 26 版交换配方。");
+                    if(schema<25&&bytes.Length>=4&&(bytes[0]=='P'||bytes[0]=='V')&&bytes[1]=='S'&&bytes[2]=='L'&&bytes[3]=='5')
+                        throw new InvalidDataException("定点肤纹修复需要第 25 版交换配方。");
                     hash="face:"+PortraitAssets.Hash(PortraitAssets.Store(bytes,pair.Key.Substring(5)));
                 }
                 else if(TextOf(item,"type")=="cube")

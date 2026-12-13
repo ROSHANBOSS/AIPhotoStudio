@@ -2,7 +2,7 @@ import {Values} from './model';
 import {pageKeys,pageLayout} from './frame-page';
 
 export const frameKeys=['frame_turn','frame_mirror','frame_angle','frame_ratio','frame_trim_x','frame_trim_y','frame_pan_x','frame_pan_y',...pageKeys] as const;
-export const frameRatios=['自由','16:9','9:16','4:5','1:1'];
+export const frameRatios=['自由','16:9','9:16','4:5','1:1','7:9'];
 export function frameValues(values?:Values|null):Values {
   return Object.fromEntries(frameKeys.map(key=>[key,values?.[key]??0]));
 }
@@ -20,7 +20,7 @@ export function frameLayout(sourceWidth:number,sourceHeight:number,values?:Value
   const turn=p.frame_turn,angle=p.frame_angle,ratio=p.frame_ratio;
   const rad=angle*Math.PI/180,u=Math.cos(rad),v=Math.sin(rad);
   const c=[u,-v,-u,v][turn],s=[v,u,-v,-u][turn],ac=Math.abs(c),as=Math.abs(s);
-  const rw=[turn%2===0?w:h,16,9,4,1][ratio],rh=[turn%2===0?h:w,9,16,5,1][ratio];
+  const rw=[turn%2===0?w:h,16,9,4,1,7][ratio],rh=[turn%2===0?h:w,9,16,5,1,9][ratio];
   const fit=Math.min(w/(ac*rw+as*rh),h/(as*rw+ac*rh));
   const sx=1-p.frame_trim_x/100,sy=ratio===0?1-p.frame_trim_y/100:sx;
   const units=ratio>0&&fit*sx>=1?Math.floor(fit*sx+1e-9):0;

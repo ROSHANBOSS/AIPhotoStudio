@@ -13,8 +13,8 @@ namespace AIPhotoStudio
     {
         internal const string Group = "构图";
         internal static readonly string[] Keys = new[]{ "frame_turn", "frame_mirror", "frame_angle", "frame_ratio", "frame_trim_x", "frame_trim_y", "frame_pan_x", "frame_pan_y" }.Concat(FramePerspective.Keys).ToArray();
-        private static readonly int[] RatioW = { 0, 16, 9, 4, 1 };
-        private static readonly int[] RatioH = { 0, 9, 16, 5, 1 };
+        private static readonly int[] RatioW = { 0, 16, 9, 4, 1, 7 };
+        private static readonly int[] RatioH = { 0, 9, 16, 5, 1, 9 };
         internal int Width, Height, SourceWidth, SourceHeight, Turn;
         internal double Cos, Sin, CenterX, CenterY;
         internal bool Orthogonal;
@@ -103,6 +103,19 @@ namespace AIPhotoStudio
             request.W=Convert.ToInt32(meta["width"]);request.H=Convert.ToInt32(meta["height"]);
             lock(Sizes){Sizes.Insert(0,request);if(Sizes.Count>8)Sizes.RemoveAt(Sizes.Count-1);}
             return Resolve(request.W,request.H,values);
+        }
+
+        // Pixel edges in the finished frame, normalised to [0,1]. Use the
+        // same oriented source, page correction and crop centre as ReadViewport.
+        internal double[] OverviewToSource()
+        {
+            double w=perspective==null?SourceWidth:perspective.Width;
+            double h=perspective==null?SourceHeight:perspective.Height;
+            double sign=mirror?-1:1;
+            double ax=sign*Cos*Width/w,bx=Sin*Height/w;
+            double ay=-sign*Sin*Width/h,by=Cos*Height/h;
+            var crop=new double[]{ax,bx,CenterX/w-.5*(ax+bx),ay,by,CenterY/h-.5*(ay+by),0,0,1};
+            return perspective==null?crop:perspective.ToSource(crop);
         }
 
         internal int DecodeEdge(int outputEdge)

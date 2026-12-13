@@ -160,7 +160,7 @@ namespace AIPhotoStudio
         internal static BitmapSource Render(string path, IDictionary<string, double> values, int maxEdge, CancellationToken cancel, LocalEdits.MaskSet draft,PortraitSpot[] spotDraft=null,DragStages stages=null,Int32Rect? region=null)
         {
             cancel.ThrowIfCancellationRequested();
-            var masks=draft??(LocalEdits.Hash(values)==null?null:LocalEdits.ReadSet(values));
+            var masks=draft??LocalEdits.ViewportMask(values);
             if(masks!=null)LocalEdits.ValidateSource(masks,path);
             BodyAssets.ValidateFile(path, values);
             PortraitAssets.ValidateFile(path,values,spotDraft!=null);
@@ -182,13 +182,26 @@ namespace AIPhotoStudio
             Func<BitmapSource> regional=delegate {
                 var baseImage=stages==null?global():stages.Cache.Read(0,stages.Keys[0],global);
                 if(neutralGlobal)rangeReference=baseImage;
+                if(masks!=null&&masks.HasStrands)baseImage=StrandRepair.Apply(baseImage,masks.strands,cancel);
+                if(masks!=null&&masks.HasHairColours)baseImage=HairColour.Apply(baseImage,masks.hairColours,false,cancel);
                 if(redEyes)baseImage=SpotHealing.Apply(baseImage,masks.primary,cancel,null,true);
-                var spots=PortraitSpots.Apply(baseImage,PortraitAssets.Resolve(values),spotDraft,cancel);
-                var portrait=PortraitRetouch.Apply(PortraitEdits.Apply(spots,values,cancel),values,cancel);
+                var scene=PortraitAssets.Resolve(values);
+#if !STABLE
+                var spots=maxEdge>0&&stages!=null&&spotDraft==null?PortraitPigmentPreview.RepairSpots(baseImage,scene,values,cancel):
+                    PortraitSpots.Apply(baseImage,scene,spotDraft,cancel);
+#else
+                var spots=PortraitSpots.Apply(baseImage,scene,spotDraft,cancel);
+#endif
+                var portrait=PortraitRetouch.Apply(PortraitEdits.Apply(spots,values,cancel),values,cancel,masks==null?null:masks.FaceGeometryGuards(),masks,maxEdge>0);
                 return SegmentAssets.Apply(portrait,values,cancel);
             };
             Func<BitmapSource> shaped=delegate {
-                var selection=stages==null?regional():stages.Cache.Read(1,stages.Keys[1],regional);
+                bool guarded=masks!=null&&(masks.HasFaceGuards||masks.HasGuardLines||masks.HasStrands||masks.HasHairColours);
+#if !STABLE
+                guarded|=PortraitDetailHair.Active(values);
+#endif
+                var selection=stages==null||guarded&&draft!=null?regional():stages.Cache.Read(1,
+                    guarded?stages.Keys[1]+"|faceGuard="+LocalEdits.Hash(values):stages.Keys[1],regional);
                 return BodyEdits.Apply(selection,values,cancel,masks==null?null:masks.primary,areas);
             };
             // Live brush strokes may also protect a body warp. Only saved masks have a content-addressed identity.
@@ -207,8 +220,7 @@ namespace AIPhotoStudio
                 body=new CroppedBitmap(body,region.Value);body.Freeze();
                 if(rangeReference!=null){rangeReference=new CroppedBitmap(rangeReference,region.Value);rangeReference.Freeze();}
             }
-            BitmapSource result=masks==null?body:draft==null?LocalEdits.ApplySaved(body,values,cancel,rangeReference,localRegion):
-                LocalEdits.ApplySet(body,values,draft,cancel,rangeReference);
+            BitmapSource result=masks==null?body:LocalEdits.ApplySet(body,values,masks,cancel,rangeReference,draft==null?localRegion:null);
             if(masks!=null)LocalEdits.ValidateSource(masks,path);
             BodyAssets.ValidateFile(path, values);
             PortraitAssets.ValidateFile(path,values,spotDraft!=null);
@@ -511,6 +523,34 @@ namespace AIPhotoStudio
             return bins;
         }
 
+#if !STABLE
+        // Use a robust centre in chromaticity space. A single bright button,
+        // sensor defect or lipstick edge must not outweigh a matte grey patch.
+        private static double[] NeutralWeights(ushort[] rgba)
+        {
+            int n=rgba.Length/4;
+            var red=new double[n];var blue=new double[n];var valid=new bool[n];
+            var a=new List<double>();var b=new List<double>();
+            for(int i=0;i<n;i++){
+                int k=i*4;
+                int max=Math.Max(rgba[k],Math.Max(rgba[k+1],rgba[k+2]));
+                if(rgba[k+3]<32768||max>=65000||max<2400)continue;
+                double total=(double)rgba[k]+rgba[k+1]+rgba[k+2];
+                red[i]=rgba[k]/total;blue[i]=rgba[k+2]/total;
+                a.Add(red[i]);b.Add(blue[i]);valid[i]=true;
+            }
+            if(a.Count<5)return null;
+            a.Sort();b.Sort();double r=a[a.Count/2],s=b[b.Count/2];
+            var weights=new double[n];double support=0;
+            for(int i=0;i<n;i++)if(valid[i]){
+                double d=Math.Max(Math.Abs(red[i]-r),Math.Abs(blue[i]-s));
+                weights[i]=1-ImagingRecipe.Ramp(.012,.049,d);
+                support+=weights[i];
+            }
+            if(support<a.Count*.42)throw new InvalidOperationException("取样框内有多种颜色，请换一处更均匀的灰白区域。");
+            return weights;
+        }
+#endif
         public static Dictionary<string, double> PickWhiteBalance(BitmapSource image, int x, int y, IDictionary<string, double> current)
         {
             if (image == null) throw new ArgumentNullException("image");
@@ -519,11 +559,17 @@ namespace AIPhotoStudio
             int left = Math.Max(0, x - 2), top = Math.Max(0, y - 2), width = Math.Min(image.PixelWidth, x + 3) - left, height = Math.Min(image.PixelHeight, y + 3) - top;
             var buffer = new ushort[width * height * 4];
             source.CopyPixels(new Int32Rect(left, top, width, height), buffer, width * 8, 0);
+#if !STABLE
+            var confidence=NeutralWeights(buffer);
+#endif
             double r = 0, g = 0, b = 0, weight = 0;
             for (int i = 0; i < buffer.Length; i += 4)
             {
                 if (buffer[i] >= 65000 || buffer[i + 1] >= 65000 || buffer[i + 2] >= 65000) continue;
                 double a = buffer[i + 3] / 65535.0;
+#if !STABLE
+                if(confidence!=null)a*=confidence[i/4];
+#endif
                 r += ImagingRecipe.Linear[buffer[i]] * a; g += ImagingRecipe.Linear[buffer[i + 1]] * a; b += ImagingRecipe.Linear[buffer[i + 2]] * a;
                 weight += a;
             }

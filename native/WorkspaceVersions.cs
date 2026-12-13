@@ -8,6 +8,46 @@ namespace AIPhotoStudio
         private const string PrimaryOriginal="NOT EXISTS(SELECT 1 FROM photo_versions v WHERE v.photo_id=p.id AND v.original_id<>p.id)";
         private const string NeededOriginal="("+VisiblePhotos+" OR EXISTS(SELECT 1 FROM photo_versions v WHERE v.original_id=p.id AND v.photo_id NOT IN (SELECT photo_id FROM removed_photos)))";
 
+        // This is a selective manual commit. Resolve both revisions again inside
+        // the transaction. Never accept UI-supplied parameter values or resources.
+        internal static bool VersionSetting(string key)
+        {
+            if(FrameGeometry.IsKey(key))return true;
+            if(key.StartsWith("portrait_p",StringComparison.Ordinal)&&key.Length>10&&Char.IsDigit(key[10]))return true;
+            return Imaging.VersionColor(key);
+        }
+        private void RestoreVersionSettings(Dictionary<string,object> args)
+        {
+            Fields(args,"id","revision","from","fromRevision","keys","requestId");
+            State target=Editable(args);
+            State other=Editable(new Dictionary<string,object>{{"id",TextArg(args,"from",100)},{"revision",IntegerArg(args,"fromRevision")}});
+            Func<string,string> root=id=>(string)db.Scalar("SELECT original_id FROM photo_versions WHERE photo_id=?",id)??id;
+            if(target.Id==other.Id||root(target.Id)!=root(other.Id)||!Equals(target.Id,db.Scalar("SELECT value FROM settings WHERE name='selected'")))
+                throw new InvalidOperationException("请重新选择同一张原片的两个不同版本。");
+            var chosen=Keys(Arg(args,"keys"));
+            var patch=new Dictionary<string,object>();
+            bool frame=false;
+            foreach(string key in chosen){
+                if(!VersionSetting(key))throw new ArgumentException("当前选项不能跨版本恢复。");
+                if(key.StartsWith("portrait_p",StringComparison.Ordinal)&&
+                    (PortraitAssets.Hash(target.Values)==null||PortraitAssets.Hash(target.Values)!=PortraitAssets.Hash(other.Values)))
+                    throw new InvalidOperationException("两个版本的人脸定位不同，无法恢复五官设置。");
+                if(FrameGeometry.IsKey(key))frame=true;
+                if(V40Control(key)){
+                    string pair=key.Substring(0,key.Length-1)+(key.EndsWith("_x")?"y":"x");
+                    if(target.Locks.Contains(pair)||(target.Values[pair]!=other.Values[pair]&&!chosen.Contains(pair)))
+                        throw new InvalidOperationException("请一起恢复同一节点的两个坐标。");
+                }
+                if(target.Values[key]!=other.Values[key])patch.Add(key,other.Values[key]);
+            }
+            if(frame)foreach(string key in FrameGeometry.Keys)
+                if(target.Values[key]!=other.Values[key]&&!patch.ContainsKey(key))
+                    throw new InvalidOperationException("请一起恢复构图设置。");
+            if(patch.Count==0)throw new ArgumentException("两个版本的所选设置相同。");
+            Commit(new Dictionary<string,object>{{"id",target.Id},{"revision",target.Revision},{"source","manual"},
+                {"requestId",TextArg(args,"requestId",128)},{"label","恢复选中的版本设置"},{"values",patch}});
+        }
+
         private void EditVersion(string method,Dictionary<string,object> args)
         {
             Fields(args,"id","revision","name");

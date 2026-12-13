@@ -72,7 +72,7 @@ namespace AIPhotoStudio
             var strokes=set.Strokes(slot);
             if(layer==null||layer.geometry==null&&layer.range==null&&layer.combination==null){
                 if(layer!=null&&(StudioFinish.HandDetail(layer.kind)||layer.kind=="backdrop")){
-                    var brush=new DetailBrush(strokes,w,h,cancel);
+                    var brush=new DetailBrush(strokes,w,h,cancel,layer.kind=="browFiber");
                     var alpha=set.Alpha(slot);
                     return (x,y,p,i)=>brush.At((int)Math.Round(x),(int)Math.Round(y),
                         alpha==null?0:SamplePrediction(alpha,(x+.5)/w,(y+.5)/h));

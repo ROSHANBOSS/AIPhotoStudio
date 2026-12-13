@@ -54,7 +54,7 @@ namespace AIPhotoStudio
         }
 
         // 0 retains the photograph, 1 creates transparency, and 2 + RGB encodes a solid sRGB background.
-        private static BitmapSource ReplaceBackdrop(BitmapSource source,Func<int,int,double> background,int setting,double strength,CancellationToken cancel)
+        private static BitmapSource ReplaceBackdrop(BitmapSource source,Func<int,int,double> background,int setting,double strength,CancellationToken cancel,BackdropMatte matte=null)
         {
             int w=source.PixelWidth,h=source.PixelHeight,band=Math.Min(h,Math.Max(1,Math.Min(64,131072/w)));
             int color=setting-2;
@@ -65,10 +65,14 @@ namespace AIPhotoStudio
                 cancel.ThrowIfCancellationRequested();
                 var rect=new Int32Rect(0,y,w,Math.Min(h-y,band));
                 source.CopyPixels(rect,data,w*8,0);
+                if(matte!=null)matte.BeginBand(source,rect);
                 for(int row=0;row<rect.Height;row++)for(int x=0;x<w;x++){
                     int i=(row*w+x)*4;
                     ushort originalAlpha=data[i+3];
-                    double keep=originalAlpha*(1-strength*Clamp(background(x,y+row),0,1));
+                    double amount=Clamp(background(x,y+row),0,1);
+                    if(matte!=null&&originalAlpha==65535&&amount>0&&amount<1)
+                        amount=matte.Clean(data,i,x,y+row,amount,strength);
+                    double keep=originalAlpha*(1-strength*amount);
                     ushort a=(ushort)Math.Round(keep);
                     if(setting==1){
                         data[i+3]=a;

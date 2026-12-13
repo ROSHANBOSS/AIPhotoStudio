@@ -1,16 +1,24 @@
-# Roadmap for personal photo editing
+# Personal editing roadmap
 
-[简体中文](roadmap.md) · [Home](../README.en.md) · [Measurements and limitations](../CHANGELOG.md)
+[简体中文](roadmap.md) · [Home](../README.en.md) · [Current changes](release-0.5.1-dev.66.md) · [Examples](showcase.md)
 
-## Editing quality comes first
+The current public preview is 0.5.1-dev.66 for Windows x64. The first priority is reducing edits to the wrong person or region. These plans have no fixed release dates.
 
-- **Skin and spot retouching.** Make selected spots visibly less prominent while preserving surrounding texture and any moles or freckles the user chooses to keep.
-- **Face and body shaping.** Improve the range and feel of jaw and waist adjustments. Check hair, earrings, clothing edges, straight background lines and nearby people in group photos.
-- **Color and local light.** Focus on backlit portraits, indoor color casts and local fill light, with natural skin tones and clean mask transitions.
+| Priority | Planned work | How we will check it |
+|---|---|---|
+| 1 · Face detection | Profiles, covered eyes, tinted lenses, overlapping people and low light. Reduce brow movement when combining eye width and height. | Measure the visible eye and check the hidden eye and other people. Record manual corrections. |
+| 2 · Skin and makeup | Faint rings around deep marks, texture loss, reflections, eyeliner, braces, hand color and night shots. | Inspect pores and protected details at the same scale. Record the first visible artifact and highest natural setting. |
+| 3 · Shape and clothing | Chains crossing the jaw, arms against the waist, plaid, long sleeves, straps and nearby straight lines. | Check multiple contour points, chin length, sleeve width, pattern angles and jewelry. |
+| 4 · Hair and backgrounds | Faint strands, edge spill, distraction suggestions, depth, translucent fabric and floor reflections. | Count broken strands and unwanted edits on separate real photos. |
+| 5 · Sets and color | Session edits, changing positions, reference color, phone HDR, wide gamut and printing. | Measure selection errors and rework. Check calibrated screens and real prints. |
+| 6 · Reliability | First load, RAW switching, long-session memory, interrupted exports and clipboard privacy. | Track latency, memory trends, original hashes, draft recovery and output files separately. |
 
-These are development priorities. Compare actual exports with their originals at the same crop and scale on photos cleared for publication. Check untouched areas as well. Publish portrait comparisons when the improvement is both visible and natural.
+We will continue to test on held-out photos and document limitations. New models and external services require separate evaluation. Local editing remains the default.
 
-## Other proposals for personal use
+<details>
+<summary>Earlier proposals and historical preview notes</summary>
+
+The following section describes dev.5. See the current change log for later work.
 
 Items 89–92 have no committed release date. The first two address losing files during a move and overlooking private text when sharing. The others cover time spent matching faces or repeating exports.
 
@@ -38,3 +46,5 @@ Version 0.5.0 is the public baseline for items 01–40. Items 41–88 have since
 | 79–83 | Reduce shaping strength on uncertain contours (79), hold Alt to reverse the brush at 100% (80), limit offline requests to a person or area (81), restore a draft’s tool, zoom and position (82), and compare two edited versions side by side (83). | Differently cropped versions link by relative position. Check adjacent people and straight background lines visually. |
 | 84–86 | Report identifiable HEIC color, orientation and HDR information (84), reuse decoded RAW data and cancel obsolete requests (85), and distinguish missing or failed models from a completed scan with no person found (86). | HEIC needs a system decoder. Output is SDR. One 50 MP OM-1 RAW took about six seconds to become editable. |
 | 87–88 | Prioritize the detailed preview on slider release (87). Offer reviewable outlines for some dimly lit profiles or faces cut by a frame edge (88). | In a two-logical-CPU test, exposure release P95 fell from 174 to 149 ms. Mask release stayed around 193 ms. An extreme one-eye crop was still missed. |
+
+</details>

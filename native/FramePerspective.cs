@@ -64,6 +64,17 @@ namespace AIPhotoStudio
             Width=Math.Max(1,(int)Math.Floor(w+.5));Height=Math.Max(1,(int)Math.Floor(ht+.5));
         }
 
+        internal double[] ToSource(double[] crop)
+        {
+            double[] result=new double[9];
+            for(int j=0;j<3;j++){
+                result[j]=a*crop[j]+b*crop[j+3]+c*crop[j+6];
+                result[j+3]=d*crop[j]+e*crop[j+3]+f*crop[j+6];
+                result[j+6]=g*crop[j]+h*crop[j+3]+crop[j+6];
+            }
+            return result;
+        }
+
         private sealed class Grid
         {
             private readonly double ax,bx,cx,ay,by,cy,az,bz,cz;

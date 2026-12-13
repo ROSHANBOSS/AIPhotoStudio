@@ -78,24 +78,36 @@ namespace AIPhotoStudio
             if(list==null||list.Count<1||list.Count>128)throw new ArgumentException("请选择至少一个分享规格。");
             var profiles=list.Cast<object>().Select(p=>work.EffectiveProfile(work.ReadShareProfile(Map(p)),id)).ToArray();
             if(profiles.Select(p=>p.id).Distinct().Count()!=profiles.Length)throw new ArgumentException("请勿重复选择同一规格。");
-            using(var dialog=new FolderBrowserDialog{Description=L("选择成品文件夹，已有文件将保留","Choose an output folder. Existing files will be kept."),ShowNewFolderButton=true}){
-                if(dialog.ShowDialog(owner)!=DialogResult.OK)return new {cancelled=true};
-                string folder=dialog.SelectedPath;
-                return await Task.Run(()=>WriteShareProfiles(id,revision,profiles,folder,closing.Token));
-            }
+            var batch=BeginBatch(new[]{id},profiles.Length,TextOf(args,"batchToken")??"");
+            try{
+                using(var dialog=new FolderBrowserDialog{Description=L("选择成品文件夹，已有文件将保留","Choose an output folder. Existing files will be kept."),ShowNewFolderButton=true}){
+                    if(dialog.ShowDialog(owner)!=DialogResult.OK)return new {cancelled=true};
+                    string folder=dialog.SelectedPath;
+                    return await Task.Run(()=>WriteProfileBatch(id,revision,profiles,folder,batch.Stop.Token,batch));
+                }
+            }finally{EndBatch(batch);}
         }
 
         internal object WriteShareProfiles(string id,long revision,ShareProfile[] profiles,string folder,CancellationToken token,
             Func<string,FileAccess,FileStream> openStage=null)
         {
+            return WriteProfileBatch(id,revision,profiles,folder,token,null,openStage);
+        }
+
+        internal object WriteProfileBatch(string id,long revision,ShareProfile[] profiles,string folder,CancellationToken token,
+            BatchRun batch,Func<string,FileAccess,FileStream> openStage=null)
+        {
             work.EnsureNoPrivacyDraft(id);
             string source=work.PathFor(id),stem=Path.GetFileNameWithoutExtension(source);
             var values=work.PreviewValues(id,revision,null,true);
             var image=new Lazy<BitmapSource>(()=>Imaging.Render(source,values,0,token));
-            var files=new List<object>();var errors=new List<object>();
+            var files=new List<object>();var errors=new List<object>();var warnings=new List<object>();
+            bool interrupted=false;
+            if(batch!=null)lock(batchGate)batch.Started=true;
             foreach(var profile in profiles){
-                token.ThrowIfCancellationRequested();
+                if(batch!=null)lock(batchGate)batch.File=profile.name;
                 try{
+                    token.ThrowIfCancellationRequested();
                     work.VerifyPreviewRevision(id,revision);work.EnsureNoPrivacyDraft(id);
                     var s=ExportSettings.Read(profile.options);
                     int length=Math.Min(stem.Length,234-profile.name.Length);
@@ -105,11 +117,21 @@ namespace AIPhotoStudio
                         token,s.Canvas==null?s.LongEdge:0,s.Quality,null,"srgb",null,f=>{
                             work.VerifyPreviewRevision(id,revision);work.EnsureNoPrivacyDraft(id);
                         },s.MaxBytes,0,s.Matte,0,openStage);
-                    files.Add(new {id=profile.id,name=profile.name,path=path,width=info.width,height=info.height,bytes=info.bytes});
-                }catch(OperationCanceledException){throw;}
-                catch(Exception ex){errors.Add(new {id=profile.id,name=profile.name,message=ExportError(ex)});}
+                    files.Add(new {id=profile.id,name=profile.name,path=path,width=info.width,height=info.height,bytes=info.bytes,format=s.Format});
+#if !STABLE
+                    try{work.TrackOutput(id,values,path,info,s,profile.id);}
+                    catch(Exception){warnings.Add(new {id=profile.id,name=profile.name,message="成品已写入，未能记录导出状态。"});}
+#endif
+                }catch(OperationCanceledException){
+                    if(batch==null||!token.IsCancellationRequested)throw;
+                    interrupted=true;
+                    errors.Add(new {id=profile.id,name=profile.name,message=L("已停止，尚未写入。","Stopped before writing this file.")});
+                }catch(Exception ex){errors.Add(new {id=profile.id,name=profile.name,message=ExportError(ex)});}
+                if(batch!=null)lock(batchGate){batch.Written=files.Count;batch.Failed=errors.Count;}
             }
-            return new {files=files,errors=errors};
+            // A missing catalogue receipt is a warning. Never ask the caller
+            // to write a second copy of a successfully committed output.
+            return new {files=files,errors=errors,warnings=warnings,interrupted=interrupted};
         }
 
         private string ExportError(Exception error)

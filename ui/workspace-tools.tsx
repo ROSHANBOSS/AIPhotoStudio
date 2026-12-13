@@ -14,7 +14,7 @@ export function PinnedTools({disabled,open}:{disabled:boolean;open:(target:Adjus
   const [pins,setPins]=useState<string[]>([]),[choices,setChoices]=useState<string[]|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const [loaded,setLoaded]=useState(false),[attempt,setAttempt]=useState(0);
   useEffect(()=>{let live=true;setError('');
-    invoke<string[]>('getPinnedTools').then(ids=>{if(live){setPins(ids);setLoaded(true);}}).catch(e=>{if(live)setError(messageOf(e));});
+    invoke<string[]>('getPinnedTools').then(ids=>{if(live){setPins(Array.isArray(ids)?ids.filter(v=>typeof v==='string'):[]);setLoaded(true);}}).catch(e=>{if(live)setError(messageOf(e));});
     return ()=>{live=false;};
   },[attempt]);
   async function save(){

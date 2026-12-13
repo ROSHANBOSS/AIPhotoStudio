@@ -6,7 +6,9 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
+using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
@@ -30,7 +32,7 @@ namespace AIPhotoStudio
         }
 
         private static readonly Regex Contacts=new Regex(
-            @"(?<email>[A-Z0-9._%+\-]+@[A-Z0-9\-]+(?:\.[A-Z0-9\-]+)*\.[A-Z]{2,24})|(?<phone>(?<!\d)(?:(?:\+?86[ -]?)?1[3-9]\d(?:[ -]?\d){8}|(?:\+?1[ -]?)?\(?[2-9]\d{2}\)?[ -][2-9]\d{2}[ -]\d{4})(?!\d))",
+            @"(?<email>[\p{L}0-9._%+\-]+@[\p{L}0-9\-]+(?:\.[\p{L}0-9\-]+)*\.[\p{L}]{2,24})|(?<phone>(?<!\d)(?:(?:\+?86[ -]?)?1[3-9]\d(?:[ -]?\d){8}|(?:\+?1[ -]?)?\(?[2-9]\d{2}\)?[ -][2-9]\d{2}[ -]\d{4})(?!\d))",
             RegexOptions.CultureInvariant|RegexOptions.IgnoreCase);
         private static Type RuntimeType(string ns,string name)
         {
@@ -108,31 +110,109 @@ namespace AIPhotoStudio
 
     internal sealed partial class StudioBridge
     {
+        private static Int32Rect PrivacyRect(Dictionary<string,object> region,int width,int height)
+        {
+            if(region==null||region.Count!=4||!new[]{"x","y","width","height"}.All(region.ContainsKey))
+                throw new ArgumentException("请在照片上框选一小段文字。");
+            double x=StudioWorkspace.Number(region["x"]),y=StudioWorkspace.Number(region["y"]);
+            double w=StudioWorkspace.Number(region["width"]),h=StudioWorkspace.Number(region["height"]);
+            if(!(x>=0&&y>=0&&w>0&&h>0&&x+w<=1.0000001&&y+h<=1.0000001))
+                throw new ArgumentException("文字范围超出照片。");
+            int left=(int)Math.Floor(width*x),top=(int)Math.Floor(height*y);
+            int right=(int)Math.Ceiling(width*Math.Min(1,x+w)),bottom=(int)Math.Ceiling(height*Math.Min(1,y+h));
+            int rw=right-left,rh=bottom-top;
+            if(rw<24||rh<8)throw new ArgumentException("框选范围太小，请完整框住文字并留一点空白。");
+            if(rw>1536||rh>1536||(long)rw*rh>1048576)
+                throw new ArgumentException("请缩小到一两行文字，长边不超过 1536 原像素，总共不超过 104 万像素。");
+            return new Int32Rect(left,top,rw,rh);
+        }
+
+        private static void CombinePrivacy(List<PrivacyCandidate> candidates,PrivacyCandidate item)
+        {
+            foreach(var c in candidates){
+                if(c.kind!=item.kind)continue;
+                double right=Math.Max(c.x+c.width,item.x+item.width),bottom=Math.Max(c.y+c.height,item.y+item.height);
+                double w=Math.Max(0,Math.Min(c.x+c.width,item.x+item.width)-Math.Max(c.x,item.x));
+                double h=Math.Max(0,Math.Min(c.y+c.height,item.y+item.height)-Math.Max(c.y,item.y));
+                if(w*h<=.65*Math.Min(c.width*c.height,item.width*item.height))continue;
+                // Keep both edges when one pass read a shorter prefix.
+                c.x=Math.Min(c.x,item.x);c.y=Math.Min(c.y,item.y);
+                c.width=right-c.x;c.height=bottom-c.y;
+                return;
+            }
+            candidates.Add(item);
+        }
+
         private async Task<object> SuggestPrivacyText(Dictionary<string,object> args)
         {
             Selected(args);
             string id=TextOf(args,"id"),path=work.PathFor(id);
             long revision=Convert.ToInt64(args["revision"]);
-            var original=await Render(path,work.NeutralFor(id,path,revision),2400);
-            var candidates=(await PrivacyOcr.Read(original)).ToList();
-            // A second local pass can recover small antialiased print on screenshots.
-            // Both passes return source-normalized boxes, including after enlargement.
-            if(candidates.Count<=64&&Math.Max(original.PixelWidth,original.PixelHeight)<=1200){
-                Selected(args);
-                var enlarged=new TransformedBitmap(original,new ScaleTransform(2,2));enlarged.Freeze();
-                foreach(var item in await PrivacyOcr.Read(enlarged)){
-                    bool duplicate=candidates.Any(c=>{
-                        if(c.kind!=item.kind)return false;
-                        double w=Math.Max(0,Math.Min(c.x+c.width,item.x+item.width)-Math.Max(c.x,item.x));
-                        double h=Math.Max(0,Math.Min(c.y+c.height,item.y+item.height)-Math.Max(c.y,item.y));
-                        return w*h>.65*Math.Min(c.width*c.height,item.width*item.height);
-                    });
-                    if(!duplicate)candidates.Add(item);
-                    if(candidates.Count>64)break;
-                }
+            work.VerifyPreviewRevision(id,revision);
+            var neutral=work.NeutralFor(id,path,revision);
+            bool local=args.ContainsKey("region");
+            using(var job=CancellationTokenSource.CreateLinkedTokenSource(closing.Token)){
+                lock(selectedPreviews)selectedPreviews.Add(job,id);
+                try{
+                    var token=job.Token;
+                    int width=0,height=0;
+                    Int32Rect rect=Int32Rect.Empty;
+                    BitmapSource original;
+                    if(local){
+                        var region=args["region"] as Dictionary<string,object>;
+                        await renderSlots.WaitAsync(token);
+                        try{
+                            original=await Task.Run(delegate {
+                                token.ThrowIfCancellationRequested();
+                                using(ImagingInput.OpenRead(path)){
+                                    var info=Imaging.Inspect(path);
+                                    width=Convert.ToInt32(info["width"]);height=Convert.ToInt32(info["height"]);
+                                    rect=PrivacyRect(region,width,height);
+                                    return Imaging.ReadViewport(path,neutral,rect,token);
+                                }
+                            },token);
+                        }finally{renderSlots.Release();}
+                    }else original=await Render(path,neutral,2400);
+                    int edge=Math.Max(original.PixelWidth,original.PixelHeight);
+                    // Magnify original pixels, not a crop of the reduced overview.
+                    // Bound each OCR raster and keep coordinates in the upright frame.
+                    double cap=2400.0/edge;
+                    var scales=local?new[]{Math.Min(5,cap),Math.Min(2,cap),Math.Min(6,cap),1.0}:
+                                     edge<=1200?new[]{1.0,2.0}:new[]{1.0};
+                    var candidates=new List<PrivacyCandidate>();
+                    foreach(double scale in scales.Distinct()){
+                        token.ThrowIfCancellationRequested();
+                        work.VerifyPreviewRevision(id,revision);
+                        BitmapSource raster=original;
+                        if(scale!=1){
+                            raster=new TransformedBitmap(original,new ScaleTransform(scale,scale));
+                            raster.Freeze();
+                        }
+                        foreach(var item in await PrivacyOcr.Read(raster)){
+                            if(local){
+                                // Small print may split the leading letters
+                                // of an address into another OCR word. Keep
+                                // a short safety margin within the chosen crop.
+                                double margin=item.kind=="email"?item.height*rect.Height:1.0;
+                                double left=Math.Max(0,item.x*rect.Width-margin);
+                                double right=Math.Min(rect.Width,(item.x+item.width)*rect.Width+1);
+                                double top=Math.Max(0,item.y*rect.Height-1);
+                                double bottom=Math.Min(rect.Height,(item.y+item.height)*rect.Height+1);
+                                item.x=(rect.X+left)/width;
+                                item.y=(rect.Y+top)/height;
+                                item.width=(right-left)/width;
+                                item.height=(bottom-top)/height;
+                            }
+                            CombinePrivacy(candidates,item);
+                            if(candidates.Count>64)break;
+                        }
+                        if(candidates.Count>64)break;
+                    }
+                    token.ThrowIfCancellationRequested();
+                    work.VerifyPreviewRevision(id,revision);
+                    return new {candidates=candidates.Take(64).ToArray(),truncated=candidates.Count>64};
+                }finally{lock(selectedPreviews)selectedPreviews.Remove(job);}
             }
-            Selected(args);
-            return new {candidates=candidates.Take(64).ToArray(),truncated=candidates.Count>64};
         }
     }
 }

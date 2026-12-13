@@ -17,14 +17,92 @@ namespace AIPhotoStudio
         {
             var goal=Describe(Imaging.Render(reference,new Dictionary<string,double>(),160,cancel));
             double before,after;
-            return Search(source,goal,current,locked,Keys,SearchStep,3,cancel,out before,out after);
+            var fit=Search(source,goal,current,locked,Keys,SearchStep,3,cancel,out before,out after);
+#if !STABLE
+            if(fit.Count>0&&!FrameGeometry.Active(current)&&PortraitAssets.Hash(current)!=null)
+                fit=ProtectPortrait(source,goal,current,fit,cancel);
+#endif
+            return fit;
         }
 
+#if !STABLE
+        // This is a global proposal. A change in the amount of sky or dark clothing
+        // should not drive the face to the same brightness as that background.
+        private static Dictionary<string,double> ProtectPortrait(string source,double[] goal,Dictionary<string,double> current,
+            Dictionary<string,double> fit,CancellationToken cancel)
+        {
+            var scene=PortraitAssets.Resolve(current);
+            if(scene==null||scene.Faces.Length==0)return fit;
+            var start=Imaging.Render(source,current,160,cancel);
+            var values=new Dictionary<string,double>(current);
+            foreach(var item in fit)values[item.Key]=item.Value;
+            var full=Imaging.Render(source,values,160,cancel);
+            if(start.PixelWidth!=full.PixelWidth||start.PixelHeight!=full.PixelHeight)return fit;
+            double pressure=1;
+            foreach(var face in scene.Faces){
+                if(face.Box.w*start.PixelWidth<18)continue;
+                foreach(int site in new[]{205,425,9,14}){
+                    int x=(int)(face.Points[site].X*start.PixelWidth),y=(int)(face.Points[site].Y*start.PixelHeight);
+                    if(x<1||y<1||x>=start.PixelWidth-1||y>=start.PixelHeight-1)continue;
+                    var box=new Int32Rect(x-1,y-1,3,3);
+                    var a=Swatch(start,box);var b=Swatch(full,box);
+                    if(a==null||b==null||a[0]<.08||a[0]>.94)continue;
+                    double r=a[1]-b[1],u=a[2]-b[2];
+                    pressure=Math.Max(pressure,Math.Abs(a[0]-b[0])/.108);
+                    pressure=Math.Max(pressure,Math.Sqrt(r*r+u*u)/(site==14?.145:.105));
+                    if(b[3]-a[3]>.28)pressure=Math.Max(pressure,2);
+                }
+            }
+            if(pressure<=1.03)return fit;
+            double amount=Math.Max(.22,1/pressure);
+            var soft=new Dictionary<string,double>();
+            foreach(var item in fit){
+                var spec=Imaging.Controls.First(s=>s.key==item.Key);
+                double initial=current[item.Key];
+                double v=Math.Round((initial+(item.Value-initial)*amount)/spec.step)*spec.step;
+                v=Math.Min(spec.max,Math.Max(spec.min,v));
+                v=Math.Min(Math.Max(item.Value,initial),Math.Max(Math.Min(item.Value,initial),v));
+                if(Math.Abs(v-initial)>1e-6)soft[item.Key]=v;
+                values[item.Key]=v;
+            }
+            if(soft.Count==0)return fit;
+            var trial=Imaging.Render(source,values,160,cancel);
+            return Distance(Describe(trial),goal)<Distance(Describe(start),goal)-1e-9?soft:fit;
+        }
+        private static double[] Swatch(BitmapSource image,Int32Rect area)
+        {
+            var rgb=new ushort[36];image.CopyPixels(area,rgb,24,0);
+            double r=0,g=0,b=0,n=0,hot=0;
+            for(int j=0;j<36;j+=4){
+                if(rgb[j+3]<32768)continue;
+                r+=rgb[j];g+=rgb[j+1];b+=rgb[j+2];n++;
+                if(Math.Max(rgb[j],Math.Max(rgb[j+1],rgb[j+2]))>=65280)hot++;
+            }
+            if(n<5)return null;
+            r/=n*65535;g/=n*65535;b/=n*65535;
+            double y=ImagingRecipe.Luma(r,g,b);
+            return new[]{y,(r-g)/(.15+y),(b-g)/(.15+y),hot/n};
+        }
+#endif
         internal static Dictionary<string,double> FitSet(string source,double[] goal,Dictionary<string,double> current,
             IEnumerable<string> locked,CancellationToken cancel,out double before,out double after)
         {
-            return Search(source,goal,current,locked,new[]{"exposure","temperature","tint"},new[]{1.6,40,32},
+            var fit=Search(source,goal,current,locked,new[]{"exposure","temperature","tint"},new[]{1.6,40,32},
                 6,cancel,out before,out after);
+#if !STABLE
+            if(fit.Count>0&&!FrameGeometry.Active(current)&&PortraitAssets.Hash(current)!=null){
+                var trimmed=ProtectPortrait(source,goal,current,fit,cancel);
+                if(!ReferenceEquals(trimmed,fit)){
+                    var values=new Dictionary<string,double>(current);
+                    foreach(var item in trimmed)values[item.Key]=item.Value;
+                    // Do not report the distance attained by the stronger
+                    // proposal once the face guard has weakened the fit.
+                    after=SetDeviation(Distance(Describe(Imaging.Render(source,values,160,cancel)),goal));
+                    fit=trimmed;
+                }
+            }
+#endif
+            return fit;
         }
 
         internal static double SetDeviation(double distance) {return 100*Math.Sqrt(distance/8.85);}

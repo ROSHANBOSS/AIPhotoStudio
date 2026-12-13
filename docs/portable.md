@@ -1,37 +1,32 @@
 # 下载与升级 / Download and upgrade
 
-[中文升级指南](#升级时保留草稿) · [Download in English](#english) · [Upgrade in English](#keep-your-drafts-when-upgrading)
+[升级时保留草稿](#升级时保留草稿) · [English](#english) · [Optional models](#models)
 
-**Windows x64 预发布版 0.5.1-dev.5**。在发布页的 **Assets** 选择 **AIPhotoStudio-0.5.1-dev.5-windows-x64-portable.zip**。也可以继续下载上一版。[直接下载免安装 ZIP](https://github.com/ROSHANBOSS/AIPhotoStudio/releases/download/v0.5.1-dev.5/AIPhotoStudio-0.5.1-dev.5-windows-x64-portable.zip) · [本版说明、大小与 SHA-256](https://github.com/ROSHANBOSS/AIPhotoStudio/releases/tag/v0.5.1-dev.5) · [上一版 0.5.0](https://github.com/ROSHANBOSS/AIPhotoStudio/releases/tag/v0.5.0)
+**Windows x64 · 0.5.1-dev.66** · [ZIP](https://github.com/ROSHANBOSS/AIPhotoStudio/releases/download/v0.5.1-dev.66/AIPhotoStudio-0.5.1-dev.66-windows-x64-portable.zip) · [更新说明 / Changes](release-0.5.1-dev.66.md) · [dev.5](https://github.com/ROSHANBOSS/AIPhotoStudio/releases/tag/v0.5.1-dev.5)
 
-**ZIP · 11,019,537 bytes (10.51 MiB)**  
-SHA-256 `ca768a80813352b9b9e95f200195ab56d9f5ccbf6a1c832d327a831a5c999073`
-
-1. 如果用过 0.5.0，先按下方说明备份。右键新 ZIP，选「全部提取」，为新版选择全新的程序文件夹。
-2. 双击解压目录中的 **AIPhotoStudio.exe**，保留同目录中的 DLL 和子文件夹。首次打开选择语言，点「打开示例」即可试修合成湖景。[第一次修一张照片](quick-start.md)
-3. 运行需要 Windows x64、.NET Framework 4.8 和 Microsoft Edge WebView2 Runtime。RAW 另需 Microsoft Visual C++ v14 x64 运行库。HEIC 取决于本机 WIC 解码器，截图文字识别取决于已安装的 Windows OCR 语言组件。
-4. 若要核对文件，在 ZIP 所在文件夹打开 PowerShell，运行下列命令，将结果与本版发布页上的 SHA-256 比对。**Code → Download ZIP** 和 **Source code (zip)** 是供开发者编译的源码。[从源码构建](build.md)
+`AIPhotoStudio-0.5.1-dev.66-windows-x64-portable.zip` · 11,445,250 bytes · 10.92 MiB  
+SHA-256 `979acec69a132ef83da4ba03b1d13ba4560350b05d69f7b13a9b004cba1f27b7`
 
 ```powershell
-Get-FileHash .\AIPhotoStudio-0.5.1-dev.5-windows-x64-portable.zip -Algorithm SHA256
+Get-FileHash .\AIPhotoStudio-0.5.1-dev.66-windows-x64-portable.zip -Algorithm SHA256
 ```
+
+1. 用过旧版请先备份。选择上方 **ZIP**，右键「全部提取」，选择新的程序目录。GitHub 的 Code → Download ZIP 和 Source code 是源码。
+2. 保留同目录全部文件和子目录，双击 **AIPhotoStudio.exe**。首次运行可先打开内置合成湖景。[第一次修一张照片](quick-start.md)
+3. 需要 Windows x64、.NET Framework 4.8 和 WebView2 Runtime。RAW 还需要 Visual C++ v14 x64 运行库。HEIC 和文字识别依赖本机的解码器和 OCR 语言组件。
 
 ## 升级时保留草稿
 
-**在第一次启动新程序之前，先在 0.5.0 中备份。** 两份免安装程序默认会打开同一套用户数据。新版首次打开旧库时升级数据库格式，并在库内的 `Projects\Backups` 生成迁移前的数据库副本。整库备份另含蒙版等配套资料，适合换机或退回旧版。
-
-1. **在旧版备份。** 完成当前拖动，确认要保留的裁切、手绘蒙版或隐私遮挡已存入图库。选择「图库 → 图库与空间 → 备份整库」，把 `.aiplibrary` 存到程序文件夹之外。另行复制原片，尤其是放在旧程序目录或外接盘的照片。未发送的助手文字和待确认的提案不会随草稿恢复。完成后关闭旧程序。
-2. **接续原库。** 使用同一 Windows 账户，从新文件夹启动新版。便携版的默认位置为 `%LOCALAPPDATA%\AIPhotoStudio\Preview\Data\0.5\stable`。原先通过 `--data-root` 自选位置时，继续传原来的根目录，程序使用其下的 `stable`。在「图库 → 未完成草稿」选一张照片回到对应工具，用「历史」查看已应用的调整。
-3. **想先试独立副本，或准备换机。** 在解压目录用下方命令启动一个独立图库，再进「图库与空间 → 从备份恢复」，选旧版的 `.aiplibrary`，为恢复结果指定尚不存在的新目录，点「打开已恢复的图库」。如果手边还有旧库，也可在「选择已有图库」检查照片、草稿数，选「复制到新目录并继续」，校验后点「确认在新窗口打开」。若原片已换位置，在「图库 → 找回原片」中重新定位。
-4. **核对与回退。** 打开旧照片，继续一份草稿、查看历史、另存成品，再用图片查看器核对。出现空图库时先查 Windows 账户、「当前图库」和「最近打开的图库」。要退回 0.5.0，请从旧程序文件夹运行下方命令，把目录名换成新的 `Rollback-050`。在空库中点「从备份恢复」，选择升级前的整库包。图库包可能含文件路径和人物选区，请自己保管。
+1. 关闭正在拖动的调整，确认裁切、手绘和隐私遮挡草稿已保存。在旧版「图库 → 图库与空间 → 备份整库」清点资料，再点「选择位置并备份」。请把 `.aiplibrary` 存在程序目录外。另存所有外部原片，尤其是通过文件选择器导入的照片。图库包可能含文件路径和历史，适合本人备份。
+2. 关闭旧程序。使用同一 Windows 账户启动新版，默认继续使用 `%LOCALAPPDATA%\AIPhotoStudio\Preview\Data\0.5\stable`。若之前使用 `--data-root`，沿用原根目录。检查「未完成草稿」、历史和蒙版。看见空图库时先核对账户和目录。
+3. 实测从 0.5.1-dev.5 升至 dev.66，图库格式 18 保持不变。已应用调整、两条历史、蒙版和三种已保存草稿能继续。三份草稿分别应用、导出，经重开复测。没有自动迁移备份，仍须手动备份。未提交的拖动操作、助手输入和提案不保证保留。更早版本建议先在独立副本测试。
+4. 换机或先试用时，在程序目录执行下方命令，用一个新目录启动。点「从备份恢复」，选择旧版备份并指定尚不存在的新目录，点「打开已恢复的图库」。照片搬家后用「找回原片」。需要回退时在旧程序中把升级前的备份恢复到另一独立目录。不要让旧程序写入新版编辑过的图库。
 
 ```powershell
-.\AIPhotoStudio.exe --data-root "$env:LOCALAPPDATA\AIPhotoStudio\Trial-dev5"
+.\AIPhotoStudio.exe --data-root "$env:LOCALAPPDATA\AIPhotoStudio\Trial-dev66"
 ```
 
-该命令适用于已解压程序的文件夹。第一次试用时请选一个没有旧图库的名称。当前预览版在备份前会列出图库托管的图片及需另带的原片。通过「导入照片」文件选择器和资源管理器「打开方式」引用的文件，需要另行携带。工作区接收的拖入或粘贴副本随预览版图库包携带。
-
-**公开版升级实测。** 用 0.5.0 的实际免安装包在隔离库导入一张外部合成图，提交全局曝光 +0.5 EV 和手绘蒙版局部曝光 +0.8 EV，再留下 1:1 裁切、另一笔画笔和一个隐私框草稿。两版均按默认方式启动时，新版找到同一图库，从格式 16 升至 18，并留下一份格式 16 的数据库备份。重启候选程序后，三份草稿内容、原蒙版、照片 ID 和历史一致。把旧版的整库备份恢复到一个新目录后，新版能打开恢复结果，并按原片指纹找回已移走的原片。另用 0.5.0 在独立位置恢复同一份升级前备份，三份草稿也都能继续。恢复后应用旧隐私框，640 × 480 的 PNG 中框内为纯黑。撤销这次遮挡后，新旧程序按原配方导出的 PNG 逐像素和文件 SHA-256 均一致。
+<a id="models"></a>
 
 ## 可选的人物模型 / Optional portrait models
 
@@ -45,21 +40,15 @@ Get-FileHash .\AIPhotoStudio-0.5.1-dev.5-windows-x64-portable.zip -Algorithm SHA
 
 ## English
 
-**Windows x64 pre-release 0.5.1-dev.5.** Download **AIPhotoStudio-0.5.1-dev.5-windows-x64-portable.zip** under **Assets**. Right-click the ZIP, select **Extract All** into a new folder, keep the DLLs and folders together, then open **AIPhotoStudio.exe**. Pick a language and select **Open sample**. If you used 0.5.0, back up your library **before starting the new app**. [Download ZIP](https://github.com/ROSHANBOSS/AIPhotoStudio/releases/download/v0.5.1-dev.5/AIPhotoStudio-0.5.1-dev.5-windows-x64-portable.zip) · [Release notes, size and SHA-256](https://github.com/ROSHANBOSS/AIPhotoStudio/releases/tag/v0.5.1-dev.5) · [Previous 0.5.0 release](https://github.com/ROSHANBOSS/AIPhotoStudio/releases/tag/v0.5.0) · [First edit](quick-start.en.md)
+[Download the portable ZIP](https://github.com/ROSHANBOSS/AIPhotoStudio/releases/download/v0.5.1-dev.66/AIPhotoStudio-0.5.1-dev.66-windows-x64-portable.zip) for Windows x64. Check its size and SHA-256 above. **Code → Download ZIP** contains source code. Select **Extract All** and open **AIPhotoStudio.exe** with all of its files in place. [Edit the sample](quick-start.en.md)
 
-The portable app requires Windows x64, .NET Framework 4.8 and Microsoft Edge WebView2 Runtime. RAW needs the Microsoft Visual C++ v14 x64 runtime. HEIC decoding and offline OCR depend on the codecs and OCR languages installed on your PC. To check the ZIP, run the `Get-FileHash` command above in its download folder and compare the result with the release page. The GitHub source archives require a build. [Build instructions](build.md)
+Use .NET Framework 4.8 and Microsoft Edge WebView2 Runtime. RAW decoding needs Visual C++ v14 x64. HEIC and text recognition depend on installed codecs and language packs.
 
-Manual editing and export work without the optional weights. For automatic portrait tools, close the app and place the three Google downloads in the table above in the **new** app’s `ui/BodyVision/` folder. You can copy those same model versions from a previous installation. Check the per-file SHA-256 values in `MODEL-DOWNLOADS.txt`. Reopen the app and check model status under **Portrait** or **Body shaping**. Review each suggested profile outline before using it for local light or color adjustments.
+Manual grading, masks and exports work offline. Automatic portrait, body and segmentation tools use the optional [model files](#models) above. Close the editor and put the files you need in the new app's `ui/BodyVision/` folder. The same versions from an earlier installation can be reused. See MODEL-DOWNLOADS.txt for checksums and [third-party notices](../THIRD_PARTY_NOTICES.md) for terms.
 
 ## Keep your drafts when upgrading
 
-**Back up in 0.5.0 before opening the preview.** The two portable apps share the same default library. The preview upgrades the library format on first open and saves the previous database in the library’s `Projects\Backups` folder. An entire-library backup also carries associated data such as masks and is the appropriate backup to take to a new PC or restore in the older app.
-
-1. **In 0.5.0**, finish the current gesture and let any crop, painted mask or redaction draft save. Use **Library → Library and storage → Back up entire library**. Save the `.aiplibrary` outside the application folder. Copy your original photos separately, including any inside the old app folder or on external drives. Draft recovery excludes unsent text and pending assistant proposals. Close the old app.
-2. **Continue in place.** Start the preview under the same Windows account. The portable default is `%LOCALAPPDATA%\AIPhotoStudio\Preview\Data\0.5\stable`. If you used `--data-root`, pass the same root again. The app looks in its `stable` subfolder. Open **Library → Unfinished drafts** to resume editing, or **History** to see applied edits.
-3. **Try a separate copy or move to a new PC.** Run the `--data-root` example above from the extracted app folder with a fresh trial directory. Use **Library and storage → Restore from backup**, select the old `.aiplibrary`, give the restored library a new folder name and choose **Open restored library**. If the old library is available, **Choose existing library** also lets you check its photo and draft counts, select **Copy to a new folder and continue**, then **Confirm and open in a new window**. If you moved the originals, use **Library → Relink originals**.
-4. **Check before switching.** Reopen an old photo, resume a draft, check its edit history and export a copy. Open that file in a viewer. If the library looks empty, check the Windows account, current library and recent libraries. To roll back, run the same command from the 0.5.0 program folder using a fresh `Rollback-050` directory. In that empty library, choose **Restore from backup** and select the pre-upgrade package. Keep library packages private because they may include file paths and person selections.
-
-**Public upgrade test.** In the actual 0.5.0 portable app, an isolated library held one externally referenced synthetic image, a +0.5 EV exposure edit and a painted mask at +0.8 EV. It also held a 1:1 crop, a second uncommitted stroke and a privacy box as drafts. Starting both versions with their defaults opened the same library. The preview upgraded format 16 to 18 and saved a format 16 database backup. After restarting, all three draft contents, the original mask, photo ID and history matched. The preview restored the old entire-library package to a fresh folder, opened the restored library and relinked the moved original by its fingerprint. A separate restore of the pre-upgrade package in 0.5.0 also reopened all three drafts. Applying the restored privacy box produced black pixels in the expected area of a 640 × 480 PNG. After undoing that redaction, the new and old apps exported identical PNG pixels and file hashes from the original edits.
-
-When backing up from the preview, review the list of images carried with the library. Originals referenced through the file picker or Explorer’s **Open with** must travel separately. Copies created by dropping photos into the workspace or pasting images travel with the preview’s library backup.
+1. In 0.5.1-dev.5, save your drafts. Go to **Library → Library and storage → Back up library** and save the .aiplibrary outside the app folder. Save your external originals separately, including photos imported via the file picker. Keep backups private.
+2. Close the old app. Extract the new package to a fresh folder. Keep the same Windows account and library path. The default is `%LOCALAPPDATA%\AIPhotoStudio\Preview\Data\0.5\stable`. If using `--data-root`, pass the same root as before. Check the account and path if the library looks empty.
+3. Tests from dev.5 to dev.66 retained format 18, two history entries, a mask and saved crop, brush and privacy drafts. All three resumed and exported. There is no automatic migration backup for this upgrade. Unsubmitted proposals and unsaved actions may be lost. Test older versions on copies first.
+4. For a trial, use the command above to open a new library. Restore the backup into a new folder and open the restored library. Relink any moved originals. To roll back, use the old app and restore its pre-upgrade backup to another folder. Keep the older app away from libraries already edited in the newer version.

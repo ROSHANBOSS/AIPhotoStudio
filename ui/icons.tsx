@@ -1,6 +1,9 @@
 import React from 'react';
 
 const paths = {
+  portrait: 'M5 8V5h3 M16 5h3v3 M19 16v3h-3 M8 19H5v-3 M15 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0 M8 16.5c.8-3.1 7.2-3.1 8 0',
+  body: 'M14.5 4a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0 M4 8l5 1-1 6-1 6 M20 8l-5 1 1 6 1 6 M12 15v6',
+  warp: 'M3 7c5-7 12 7 18 0 M3 12c5-7 12 7 18 0 M3 17c5-7 12 7 18 0',
   grid: 'M3 3.5h7v7H3z M14 3.5h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
   stack: 'M3 7l9-4 9 4-9 4z M3 12l9 4 9-4 M3 17l9 4 9-4',
   photo: 'M4 4h16v16H4z M4.5 16l5-5 4 4 2.5-3 4 4 M15.5 8h.01',

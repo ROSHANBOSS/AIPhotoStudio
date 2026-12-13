@@ -35,6 +35,15 @@ namespace AIPhotoStudio
                 mask[y*width+x]=(byte)Math.Round(255*Ease((signed+outset)/softness+.5));
             }
         }
+#if !STABLE
+        internal void IntersectPixels(int imageWidth,int imageHeight,ref int x0,ref int y0,ref int x1,ref int y1)
+        {
+            x0=Math.Max(x0,(int)Math.Floor(left*dx*imageWidth));
+            y0=Math.Max(y0,(int)Math.Floor(top*dy*imageHeight));
+            x1=Math.Min(x1,(int)Math.Ceiling((left+width)*dx*imageWidth));
+            y1=Math.Min(y1,(int)Math.Ceiling((top+height)*dy*imageHeight));
+        }
+#endif
         internal static double Ease(double x){x=Math.Min(1,Math.Max(0,x));return x*x*(3-2*x);}
         internal double At(double x,double y)
         {
@@ -48,10 +57,22 @@ namespace AIPhotoStudio
     internal sealed class PortraitRegions
     {
         internal readonly PortraitRegion Outline,Guard,LeftEye,RightEye,LeftBrow,RightBrow,Lips,Mouth;
+#if !STABLE
+        internal readonly PortraitRegion InnerCheek;
+        internal readonly Lazy<PortraitRegion> FeatureMargin;
+#endif
         internal PortraitRegions(FaceMesh face)
         {
             Outline=new PortraitRegion(face,FaceMesh.Oval,7,-3.5);
             Guard=new PortraitRegion(face,FaceMesh.Oval,17,8);
+#if !STABLE
+            // Build a broader inward fade only when nose or mouth width is edited.
+            FeatureMargin=new Lazy<PortraitRegion>(()=>new PortraitRegion(face,FaceMesh.Oval,38,-22),true);
+            // Newly admitted features on partial fits have no reliable jaw mat.
+            // Feather inward so the lip or nose cannot borrow a hanging accessory.
+            if(face.VerifiedParts&&(face.EyeBits&96)!=0)
+                InnerCheek=new PortraitRegion(face,FaceMesh.Oval,40,-23);
+#endif
             LeftEye=new PortraitRegion(face,FaceMesh.LeftEye,1.8,-.6);RightEye=new PortraitRegion(face,FaceMesh.RightEye,1.8,-.6);
             LeftBrow=new PortraitRegion(face,FaceMesh.LeftBrow,4,1);RightBrow=new PortraitRegion(face,FaceMesh.RightBrow,4,1);
             Lips=new PortraitRegion(face,FaceMesh.Lips,3.5,.5);Mouth=new PortraitRegion(face,FaceMesh.Mouth,2.5,-1.2);

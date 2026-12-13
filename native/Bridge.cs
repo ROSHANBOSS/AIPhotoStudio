@@ -58,7 +58,7 @@ namespace AIPhotoStudio
             return seq == null || values is string ? new string[0] : seq.Cast<object>().OfType<string>().ToArray();
         }
 
-        internal async Task<string> Receive(string payload)
+        internal async Task<string> Receive(string payload,Action<string> transfer=null)
         {
             string id = "",method="";
             try
@@ -70,11 +70,18 @@ namespace AIPhotoStudio
                 object fields;
                 var args = msg.TryGetValue("args", out fields) && fields is Dictionary<string, object> ? Map(fields) : new Dictionary<string, object>();
                 method = TextOf(msg, "method");
-                int limit=method=="draftWrite"?4*LocalEdits.MaxMaskBytes:method=="localSave"||method=="localPreview"?LocalEdits.MaxMaskBytes+65536:
+                int limit=method=="draftWrite"?4*LocalEdits.MaxMaskBytes:method=="localSave"||method=="localPreview"||method=="strandPreview"||method=="strandSave"||method=="hairColourPreview"||method=="hairColourSave"?LocalEdits.MaxMaskBytes+65536:
                     method=="bodySave"||method=="relinkApply"?512*1024:256*1024;
                 if(payload.Length>limit)throw new ArgumentException("请求过大。");
                 string catalogBase=method=="commit"?TextOf(msg,"catalogBase"):null;
                 object result = await Invoke(method, args,String.IsNullOrEmpty(catalogBase)?null:catalogBase).ConfigureAwait(false);
+#if !STABLE
+                object shared;
+                if(transfer!=null&&method=="preview"&&args.TryGetValue("sharedImage",out shared)&&Object.Equals(shared,true)){
+                    string url=(string)((Dictionary<string,object>)result)["image"];
+                    if(url.StartsWith(OverviewImages.Prefix,StringComparison.Ordinal))transfer(url);
+                }
+#endif
                 if (method == "preview" || method == "localPreview" || method == "viewport")
                     return PreviewReply(id, (Dictionary<string, object>)result);
                 // Each page obtains the complete control definitions on its first snapshot.
@@ -115,6 +122,9 @@ namespace AIPhotoStudio
             value["bodyPeople"]=bodyPeople;
             var portraitPeople=PortraitAssets.Describe(parameters);
             value["portraitPeople"]=portraitPeople;
+#if !STABLE
+            value["canPairPeople"]=bodyPeople.Length>0&&portraitPeople.Length>0&&!BodyAssets.IsLegacy(parameters);
+#endif
             value["people"]=PhotoPeople.Describe(parameters,bodyPeople,portraitPeople);
             value["portraitGeometry"]=portraitPeople.Length==0?null:PortraitAssets.Resolve(parameters).GeometryHash;
             value["portraitLandmarks"]=true;
@@ -122,7 +132,11 @@ namespace AIPhotoStudio
             value["providerName"] = Planner.Name(channelDirectory);
             value["provider"] = new { name = value["providerName"] };
             value["renderMode"] = GpuColorPass.CpuOnly ? "cpu" : "auto";
-            value["capabilities"] = new { viewport = true, capture = true, batchApply = true, providerSettings = true, whiteBalance = true, colorBandPicking=true, recipes = true, importLut = true, localEdits = true, areaTools=true, portraitDetection = true, matchColor = true, copyRecipe = true, segmentation = true, libraryRemoval = true, body = true, setReview = true, relinkOriginals = true, deliveryPresets=true };
+            value["capabilities"] = new {
+#if !STABLE
+                guardLines=true,personalEditing=true,
+#endif
+                viewport = true, capture = true, batchApply = true, providerSettings = true, whiteBalance = true, colorBandPicking=true, recipes = true, importLut = true, localEdits = true, areaTools=true, portraitDetection = true, matchColor = true, copyRecipe = true, segmentation = true, libraryRemoval = true, body = true, setReview = true, relinkOriginals = true, deliveryPresets=true };
             return value;
         }
 
@@ -135,7 +149,7 @@ namespace AIPhotoStudio
                 case "setLanguagePreference": return SetLanguagePreference(args);
                 case "getPinnedTools": return work.PinnedTools(null);
                 case "setPinnedTools": return work.PinnedTools(TextOf(args,"tools"));
-                case "createVersion": case "renameVersion": return Snapshot(work.Dispatch(method,args));
+                case "restoreVersionSettings": case "createVersion": case "renameVersion": return Snapshot(work.Dispatch(method,args));
                 case "draftRead": case "draftWrite": return work.EditDraft(id,TextOf(args,"kind"),TextOf(args,"content"),method=="draftWrite");
                 case "draftCloseResult": var window=owner as StudioWindow;if(window!=null)window.DraftCloseResult(TextOf(args,"ticket"),args.ContainsKey("allow")&&Equals(args["allow"],true));return true;
                 case "copySignature": case "copyDetail": return await CompareSource(args,method=="copyDetail");
@@ -174,6 +188,16 @@ namespace AIPhotoStudio
                 case "localData": return MaskData(args);
                 case "brushEdgeInput": return await BrushEdgeInput(args);
                 case "areaData": return AreaData(args);
+#if !STABLE
+                case "gainPreview": return await GainPreview(args);
+                case "colorProof": return await ColorProof(args);
+                case "portraitLandmarks": return await PortraitLandmarks(args);
+                case "portraitLandmarkSave": return SavePortraitLandmarks(args);
+                case "guardShadowAt": return await GuardShadowAt(args);
+                case "guardLineAt": return await GuardLineAt(args);
+                case "lipAnchorAt": return await LipAnchorAt(args);
+                case "makeupSample": return await MakeupSample(args);
+#endif
                 case "areaSave": return SaveAreas(args);
                 case "maskInput": return await MaskInput(args);
                 case "maskRangeInput": return await RangeInput(args);
@@ -193,6 +217,14 @@ namespace AIPhotoStudio
                 case "personRegionPreview": return await PersonRegionPreview(args);
                 case "personRegionSave": return await PersonRegionSave(args);
                 case "personRegionCancel": return CancelPersonRegion(args);
+                case "strandInput": return await StrandInput(args);
+                case "strandFind": return await FindStrand(args);
+                case "strandPreview": return await PreviewStrand(args);
+                case "strandSave": return SaveStrand(args);
+                case "strandClose": return CloseStrand(args);
+                case "hairColourSample": return SampleHairColour(args);
+                case "hairColourPreview": return await PreviewHairColour(args);
+                case "hairColourSave": return SaveHairColour(args);
                 case "portraitSpotFind": return await FindPortraitSpots(args);
                 case "portraitKeepInput": return await PortraitKeepInput(args);
                 case "portraitKeepSave": return SavePortraitKeep(args);
@@ -203,15 +235,20 @@ namespace AIPhotoStudio
                 case "segmentSave": return SaveSegment(args);
                 case "bodyInput": return await BodyInput(args);
                 case "bodySave": return await BodySave(args);
+#if !STABLE
+                case "pairPerson": return PairPerson(args);
+#endif
                 case "autoBody": return AutoBody(args);
                 case "matchColor": return await MatchColor(args);
                 case "setReviewRows": return work.SetReviewRows(args);
+                case "setReviewBurst": return work.SetReviewBurst(args);
                 case "setReviewEye": return work.SetReviewEye(args);
                 case "setReviewSensitivity": return work.SetReviewSensitivity(args);
                 case "setReviewField": work.SetReviewField(args); return true;
                 case "setReviewInspect": return await InspectSetPhoto(args);
                 case "setReviewExpression": return await ReadReviewExpression(args);
                 case "setReviewFaces": return await Task.Run(()=>SetReviewFaces(args));
+                case "setMatchNotes": return work.SetMatchNotes(args);
                 case "setMatchStart": return await BeginSetMatch(args);
                 case "setMatchAreaInput": return await SetMatchAreaInput(args);
                 case "setMatchSuggest": return await SuggestSetMatchAreas(args);
@@ -233,6 +270,12 @@ namespace AIPhotoStudio
                 case "annotationData": case "annotationPreview": case "saveAnnotations": return await AnnotationAction(method,args);
                 case "savePhotoFraming": Selected(args);return work.SavePhotoFraming(args);
                 case "exportDefaults": Selected(args);return work.ExportDefaults(id);
+#if !STABLE
+                case "portraitQueue": return await Task.Run(()=>work.ReviewPortraitRows(Strings(args["ids"]),closing.Token),closing.Token);
+                case "checkLibraryOutputs": return await Task.Run(()=>work.CheckLibraryOutputs(Strings(args["ids"]),TextOf(args,"profile")??"",closing.Token),closing.Token);
+                case "photoRequirements": return work.PhotoRequirements(args);
+                case "inspectCredentialPhoto": return await InspectCredentialPhoto(args);
+#endif
                 case "shareProfiles": return work.ShareProfiles(id);
                 case "collagePreview": case "collageExport": return await CollageAction(method,args);
                 case "saveShareProfile": return work.SaveShareProfile(args);
@@ -251,8 +294,12 @@ namespace AIPhotoStudio
                 case "importRecipe": return RecipeFile(args, true);
                 case "providerSettings": Planner.Configure(owner, channelDirectory,english); return Snapshot();
                 case "removedList": return work.Dispatch(method,args);
+                case "lipPalette": return work.LipPalette(args,false);
+                case "editLipPalette": return work.LipPalette(args,true);
+                case "portraitLooks": return work.PersonalLooks(args,false);
+                case "savePortraitLook": return work.PersonalLooks(args,true);
                 case "setPhotoNote": case "select": case "favorite": case "removePhoto": case "restorePhoto": case "undo": case "redo": case "restore":
-                case "resetParam": case "undoParam": case "redoParam": case "lock": case "savePreset":
+                case "resetParam": case "undoParam": case "redoParam": case "lock": case "portraitLocks": case "savePreset":
                 case "createProject": case "renameProject": case "setProjectPhoto": case "copyRecipe":
                     return Snapshot(work.Dispatch(method, args));
                 case "commit": return UserCommit(args,catalogBase);
@@ -322,7 +369,8 @@ namespace AIPhotoStudio
             if(!original&&frameView=="source")values=FrameGeometry.SourceValues(values);
             int edge = PreviewEdge(args, interactive);
             var response = await RenderPreview(path, values, edge, interactive, null,
-                original ? null : id, edge <= 144 && (original || TextOf(args,"profile")=="presetSwatch"),clipping:original?0:ClippingDisplay.Flags(args),includeRgb:!interactive||!Object.Equals(args.ContainsKey("lumaOnly")?args["lumaOnly"]:null,true)).ConfigureAwait(false);
+                original ? null : id, edge <= 144 && (original || TextOf(args,"profile")=="presetSwatch"),clipping:original?0:ClippingDisplay.Flags(args),includeRgb:!interactive||!Object.Equals(args.ContainsKey("lumaOnly")?args["lumaOnly"]:null,true),
+                localImage:!original&&!interactive&&Object.Equals(args.ContainsKey("localImage")?args["localImage"]:null,true)).ConfigureAwait(false);
             if (!original) work.VerifyPreviewRevision(id, Convert.ToInt64(args["revision"]));
             return response;
         }

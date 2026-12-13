@@ -20,14 +20,34 @@ const everyday: Record<string, string[]> = {
 
 const normalize = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[\s，。！？、,.!?]+/g, '');
 
+const portraitTerms:[RegExp,RegExp][]=[
+  [/侧脸|侧颌|侧面下巴|profilejaw/,/^jaw_profile$/],
+  [/眼线|卸眼妆|eyeliner/,/^eyeliner_fade$/],
+  [/睫毛|卸眼妆|mascara/,/^mascara_fade$/],
+  [/保护头发|护发|护耳环|发丝保护|protecthair/,/^jaw_hair_guard$/],
+  [/密斑|深斑|深色斑|祛斑|去斑|淡雀斑|淡化雀斑|freckles|darkspots/,/^pigment_/],
+  [/痘印|祛痘|去痘|acne/,/^acne_/],
+  [/口红|唇膏|lipstick/,/^lip_(swatch|color|saturation|lightness|relief)/],
+  [/瘦脸|小脸|收脸|收颌|下颚|jawline/,/^(slim|jaw|chin_width)/],
+  [/大眼|放大眼|bigeyes/,/eye_(size|width|height)/],
+  [/祛眼袋|去眼袋|熊猫眼|darkcircles/,/^(under_eye|eye_bag|eye_circle)/],
+  [/肤色统一|统一肤色|手臂色差|手部色差|skintone/,/^(skin_arm|skin_neck|mixed_light)/],
+  [/膝盖|膝部|膝关节|knee/,/^skin_knee_shadow$/],
+  [/眼尾纹|鱼尾纹|眼角纹|crowsfeet/,/^skin_crow_feet$/],
+  [/手纹|指纹|指节|手指|knuckle|finger/,/^skin_finger_detail$/],
+  [/鼻子|缩鼻|瘦鼻/,/^nose_/],
+];
+
 export function parameterSearch(query: string) {
   const term = normalize(query);
+  const aliases=portraitTerms.filter(([word])=>word.test(term)).map(([,suffix])=>suffix);
   const faceLight = /darkface|faceistoodark|brightenface/.test(term)||/(?:脸|人像|皮肤|肤色|人脸|脸部|面部)(?:看起来|显得|有点|太|很|有些|偏)?(?:暗|黑)|(?:提亮|调亮)(?:一下|一点)?(?:人脸|脸|肤色)|(?:人脸|脸部|皮肤|肤色)提亮/.test(term);
   const keys = new Set(Object.keys(everyday).filter(key => everyday[key].some(word => term.includes(word))));
   return {
     faceLight,
     matches: (c: Control, group: string) => !term ||
       normalize(c.label+' '+c.key+' '+groupName(group)+' '+localize(c.label)+' '+localize(groupName(group))).includes(term) || normalize(c.group).includes(term) ||
-      !faceLight && keys.has(c.key),
+      !faceLight && keys.has(c.key) ||
+      c.key.startsWith('portrait_p')&&aliases.some(regex=>regex.test(c.key.replace(/^portrait_p\d+_/,''))),
   };
 }

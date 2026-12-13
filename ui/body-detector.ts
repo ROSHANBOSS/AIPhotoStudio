@@ -348,11 +348,29 @@ function protectFaces(pose:Observation, others:FaceAnchor[]) {
   return {...pose,mask};
 }
 
+function separateOccludedHips(pose:Observation,faces:FaceAnchor[],photo:Box):Observation {
+  if(!pose.faceVisible||faces.length<2)return pose;
+  const p=pose.points,neck=pose.shoulders,pelvis=middle(p[23],p[24]);
+  const dx=(pelvis.x-neck.x)*photo.width,dy=(pelvis.y-neck.y)*photo.height;
+  const hx=(neck.x-p[0].x)*photo.width,hy=(neck.y-p[0].y)*photo.height;
+  const alignment=(dx*hx+dy*hy)/Math.max(1,Math.hypot(dx,dy)*Math.hypot(hx,hy));
+  if(alignment>.38)return pose;
+  // A seated crowd can yield a single mask spanning a foreground arm and
+  // another person's chest. Withhold lower joints only when a different
+  // photographed face also accounts for the far end of this sideways torso.
+  const overlap=faces.some(f=>faceError(pose,f)>1.2 && [p[23],p[24]].some(h=>{
+    const depth=(h.y-f.noseY)/f.faceHeight;
+    return depth>.30 && depth<2.5 && Math.abs(h.x-f.x)<f.faceWidth;
+  }));
+  return overlap?{...pose,points:p.map((q,i)=>i>=23?{...q,visibility:0}:q)}:pose;
+}
+
 async function refineCrowd(detector:Landmarker,image:Input,photo:Box,selected:Observation[],fine:boolean) {
   const nearby=selected.some((a,i)=>selected.slice(i+1).some(b=>
     distance(a.points[0],b.points[0],photo)<.31*Math.min(photo.width,photo.height)));
   if(selected.length>=maxPeople || (!fine && !nearby) || photo.width>photo.height*3 || !hasImageDetail(image))return [];
   const faces=await findPortraitAnchors(image);
+  for(let i=0;i<selected.length;i++)selected[i]=separateOccludedHips(selected[i],faces,photo);
   if(faces.length>maxPeople)throw new Error('照片中识别到超过 '+maxPeople+' 个人物。请选用人数较少的裁切副本继续美型。');
   const owners=new Map<Observation,FaceAnchor>(),matched=new Set<FaceAnchor>();
   const matches=selected.flatMap(o=>faces.map(f=>({o,f,error:faceError(o,f)}))).sort((a,b)=>a.error-b.error);

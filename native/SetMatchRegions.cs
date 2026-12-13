@@ -19,7 +19,7 @@ namespace AIPhotoStudio
         internal static System.Windows.Int32Rect DetailBox(BitmapSource source,Area cheek)
         {
             int w=source.PixelWidth,h=source.PixelHeight;
-            double scale=cheek.Hair==null?12:2.8;
+            double scale=cheek.Manual?3.2:cheek.Hair==null?12:2.8;
             int size=Math.Min(Math.Min(w,h),Math.Max(42,(int)Math.Ceiling(scale*Math.Max(cheek.Rx*w,cheek.Ry*h))));
             int x=Math.Max(0,Math.Min(w-size,(int)Math.Round(cheek.X*w-size*.5)));
             int y=Math.Max(0,Math.Min(h-size,(int)Math.Round(cheek.Y*h-size*.5)));
@@ -30,8 +30,8 @@ namespace AIPhotoStudio
             var crop=new CroppedBitmap(source,DetailBox(source,cheek));crop.Freeze();return crop;
         }
         internal static readonly string[] Tones={"exposure","temperature","saturation"};
-        private static readonly string[] Roles={"skin","background","hair"};
-        internal static string Name(string kind) {return kind=="hair"?"头发":kind=="skin"?"肤色":"背景";}
+        private static readonly string[] Roles={"skin","background","hair","lip","sky"};
+        internal static string Name(string kind) {return kind=="lip"?"唇色":kind=="sky"?"天空":kind=="hair"?"头发":kind=="skin"?"肤色":"背景";}
 
         internal sealed class Area
         {
@@ -40,10 +40,11 @@ namespace AIPhotoStudio
             internal SetMatchFaceEffect Effect;
             internal SetMatchHair Hair;
             internal Area Opposite;
+            internal bool Manual {get{return Role=="lip"||Role=="sky";}}
             internal Area Footprint(){return Effect==null?this:Effect.Footprint();}
             internal LocalEdits.GradientGeometry Geometry()
             {
-                return Effect!=null?Effect.Geometry():new LocalEdits.GradientGeometry{x=X,y=Y,dx=Rx,dy=Ry,feather=.3};
+                return Effect!=null?Effect.Geometry():new LocalEdits.GradientGeometry{x=X,y=Y,dx=Rx,dy=Ry,feather=Manual?1:.3};
             }
             internal string Identity(string digest)
             {
@@ -70,6 +71,8 @@ namespace AIPhotoStudio
             if(!args.TryGetValue("regions",out raw))return new Area[0];
             var fields=raw as IDictionary<string,object>;
             if(fields==null||fields.Count==0||fields.Keys.Except(Roles).Any())throw new ArgumentException("请选择有效的校色区域。");
+            if((fields.ContainsKey("lip")||fields.ContainsKey("sky"))&&fields.Count!=1)
+                throw new ArgumentException("唇色或天空需单独取样。");
             if(fields.ContainsKey("hair")&&fields.Count!=1)throw new ArgumentException("头发校色需单独选取人物。");
             var areas=new List<Area>();
             foreach(string role in Roles.Where(fields.ContainsKey))
@@ -179,6 +182,24 @@ namespace AIPhotoStudio
                 for(int i=0;i<3;i++)output[i]/=points.Length;
                 return Distance(output,goal);
             }
+            // With an isolated ellipse the surrounding skin or sky stays untouched.
+            // Match the direction of the reference colour without fitting an entire
+            // lighting change inside this small region. Work from the unedited
+            // baseline so fitting the same selection again does not compound it.
+            private double[] LocalGoal(double[] reference,Layer layer)
+            {
+                var shape=layer.StoredGeometry??layer.Area.Geometry();
+                var coverage=LocalEdits.MatchCoverage(shape,new LocalEdits.Stroke[0],width,height);
+                foreach(var p in points)p.Weight=coverage(p.X,p.Y);
+                bool lip=layer.Area.Role=="lip";
+                var delta=reference.Zip(Color,(a,b)=>a-b).ToArray();
+                double light=.2126*delta[0]+.7152*delta[1]+.0722*delta[2];
+                double peak=delta.Max(v=>Math.Abs(v));
+                double scale=1/Math.Sqrt(1+Math.Pow(peak/(lip?.110:.037),2)+Math.Pow(light/(lip?.052:.022),2));
+                layer.Limited=scale<.65;
+                double blend=scale*points.Average(p=>p.Weight);
+                return Color.Zip(delta,(x,d)=>x+blend*d).ToArray();
+            }
             internal void Fit(double[] goal,Layer layer,StudioWorkspace.SetPhoto photo,Dictionary<string,double> patch,CancellationToken token)
             {
                 if(layer.Area.Effect!=null){
@@ -186,11 +207,17 @@ namespace AIPhotoStudio
                     var coverage=LocalEdits.MatchCoverage(effect.Geometry(),effect.Strokes(),width,height);
                     foreach(var p in points)p.Weight=coverage(p.X,p.Y);
                 }
+                if(layer.Area.Manual)goal=LocalGoal(goal,layer);
                 string[] keys=Tones.Select(t=>LocalEdits.ToneKey(layer.Slot,t)).ToArray();
                 var values=keys.Select(k=>photo.Values[k]).ToArray();
                 var starts=(double[])values.Clone();
                 double best=Error(goal,values);
                 double[] coarse={1.1,40,32},steps={.05,1,1},bounds={3,100,100};
+                if(layer.Area.Manual){
+                    coarse=new[]{.15,8d,12d};
+                    bounds=layer.Area.Role=="lip"?new[]{.25,15d,28d}:new[]{.1,9d,15d};
+                    for(int i=0;i<3;i++)bounds[i]=Math.Max(bounds[i],Math.Abs(starts[i]));
+                }
                 for(int level=0;level<6;level++)for(int i=0;i<3;i++)
                 {
                     token.ThrowIfCancellationRequested();
@@ -224,7 +251,8 @@ namespace AIPhotoStudio
             internal Area Area;
             internal string Id;
             internal int Slot;
-            internal bool Added;
+            internal bool Added,Limited;
+            internal LocalEdits.GradientGeometry StoredGeometry;
             internal double Before,After;
             internal double? OppositeBefore,OppositeAfter;
             internal bool OppositeClipped;
@@ -330,7 +358,7 @@ namespace AIPhotoStudio
                         Math.Abs(g.dx-footprint.Rx)>.000051||Math.Abs(g.dy-footprint.Ry)>.000051||existing.strokes.Any(s=>s.kind=="maskPaint");
                     if(changed)
                         throw new InvalidOperationException("此前的校色蒙版已移动、反选或补画，请在蒙版面板核对它的范围。");
-                    layers.Add(new Layer{Area=area,Id=id,Slot=existing.slot});
+                    layers.Add(new Layer{Area=area,Id=id,Slot=existing.slot,StoredGeometry=g});
                 }
             }
             var edits=layers.ToArray();
@@ -360,6 +388,7 @@ namespace AIPhotoStudio
                     }
                     reasons.Add("面颊色差较大，已降低肤色校正强度，请核对过渡");
                 }
+                if(l.Limited)reasons.Add(l.Area.Role=="lip"?"唇色差异较大，已减弱校正。请检查唇缘和牙齿":"天空明暗或颜色差异较大，已减弱校正。请检查云层和选区边缘");
                 if(l.Clipped)reasons.Add(Name(l.Area.Role)+"取样处有较多接近纯黑或纯白的像素");
             }
             if(edits.Length==2)

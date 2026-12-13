@@ -80,6 +80,9 @@ namespace AIPhotoStudio
             using(var writer=new BinaryWriter(buffer)){
                 writer.Write(previousBytes,0,36);writer.Write(rows.Count);
                 foreach(var row in rows)writer.Write(row.Array,row.Offset,row.Count);
+#if !STABLE
+                if(old.FaceKeys!=null)WritePairs(writer,old.FaceKeys,rows.Count);
+#endif
                 var bytes=buffer.ToArray();
                 using(var sha=SHA256.Create())return Store(bytes,Hex(sha.ComputeHash(bytes)),draft);
             }
@@ -93,7 +96,7 @@ namespace AIPhotoStudio
             if(after==null||before.SourceHash!=after.SourceHash)return false;
             return before.Spots.All(s=>s.face<after.Faces.Length &&
                 before.Faces[s.face].Points.SequenceEqual(after.Faces[s.face].Points) &&
-                after.Spots.Any(t=>t.face==s.face&&t.x==s.x&&t.y==s.y&&t.radius==s.radius));
+                after.Spots.Any(t=>t.face==s.face&&t.x==s.x&&t.y==s.y&&t.radius==s.radius&&t.Strength==s.Strength&&t.Deep==s.Deep&&t.Edge==s.Edge&&t.TextureRepair==s.TextureRepair&&t.AdaptiveRepair==s.AdaptiveRepair&&t.EdgeBlend==s.EdgeBlend&&t.PreserveDetail==s.PreserveDetail));
         }
         private static bool RetainsKeepGeometry(PortraitScene before,PortraitScene after)
         {
@@ -120,6 +123,7 @@ namespace AIPhotoStudio
             var old=Resolve(before);
             if(old==null || old.SourceHash!=incoming.SourceHash)return found;
             var indices=new List<int>();
+            var flags=old.Faces.Select(f=>f.EyeBits).ToList();
             var occupied=new HashSet<int>();
             for(int n=0;n<incoming.Faces.Length;n++)
             {
@@ -127,21 +131,38 @@ namespace AIPhotoStudio
                 var matches=Enumerable.Range(0,old.Faces.Length).Where(i=>old.Faces[i].SamePosition(candidate)).ToArray();
                 if(matches.Length>1 || (matches.Length==1&&!occupied.Add(matches[0])))
                     throw new InvalidOperationException("多张脸的关键点过于接近，请缩小补检范围。");
-                if(matches.Length==1){slots[n]=matches[0];continue;}
+                if(matches.Length==1){
+                    slots[n]=matches[0];
+                    var saved=old.Faces[slots[n]];
+                    // Merge keeps the previous coordinates. Do not graft verified
+                    // eye, nose or lip permissions onto a different detection.
+                    if((candidate.Limited||saved.Limited)&&saved.EyeBits!=candidate.EyeBits&&
+                       !saved.Points.SequenceEqual(candidate.Points))
+                        throw new InvalidOperationException("补检位置与原有五官不一致，已保留原有定位和调整。");
+                    if(candidate.EyeBits!=255&&old.Faces[matches[0]].CroppedCheek==candidate.CroppedCheek&&
+                       old.Faces[matches[0]].CroppedTemple==candidate.CroppedTemple)flags[matches[0]]=candidate.EyeBits;
+                    continue;
+                }
                 if(old.Faces.Any(f=>Math.Abs(f.Points[1].X-candidate.Points[1].X)<.36*Math.Min(f.Box.w,candidate.Box.w) &&
                     Math.Abs(f.Points[1].Y-candidate.Points[1].Y)<.30*Math.Min(f.Box.h,candidate.Box.h)))
                     throw new InvalidOperationException("检测到的脸与已有人脸位置接近，但五官无法可靠对应。请缩小框选范围。");
-                slots[n]=old.Faces.Length+indices.Count;indices.Add(n);
+                slots[n]=old.Faces.Length+indices.Count;indices.Add(n);flags.Add(candidate.EyeBits);
             }
-            if(indices.Count==0)return BodyAssets.Patch(Hash(before),"portrait_ref");
+            if(indices.Count==0&&flags.SequenceEqual(old.Faces.Select(f=>f.EyeBits)))return BodyAssets.Patch(Hash(before),"portrait_ref");
             if(old.Faces.Length+indices.Count>PortraitControls.MaxFaces)throw new InvalidOperationException("已达到单张照片的人脸数量上限。");
             byte[] previous=Read(before),more=Read(found,draft);
             using(var buffer=new MemoryStream())
             using(var writer=new BinaryWriter(buffer)){
-                writer.Write(0x314c5350);writer.Write(previous,4,HeaderBytes-6);writer.Write((ushort)(old.Faces.Length+indices.Count));
+                bool reviewed=flags.Any(b=>b!=255);
+                writer.Write(reviewed?0x314c5356:0x314c5350);writer.Write(previous,4,HeaderBytes-6);writer.Write((ushort)(old.Faces.Length+indices.Count));
                 writer.Write(previous,HeaderBytes,old.Faces.Length*MeshBytes);
                 foreach(int n in indices)writer.Write(more,HeaderBytes+n*MeshBytes,MeshBytes);
-                var bytes=buffer.ToArray();var merged=Store(bytes,Digest(bytes),draft);
+                if(reviewed)writer.Write(flags.ToArray());
+                var bytes=buffer.ToArray();
+#if !STABLE
+                bytes=WriteHandles(bytes,old);
+#endif
+                var merged=Store(bytes,Digest(bytes),draft);
                 return old.Spots.Length==0&&old.KeepMarks.Length==0?merged:WriteEdits(merged,old.Spots,old.KeepMarks,draft);
             }
         }

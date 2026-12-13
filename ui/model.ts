@@ -10,8 +10,8 @@ export type Control = {
 };
 export type Recipe = {name: string; values: Values};
 export type Project = {id: string; name: string; photoIds: string[]};
-export type BodyPerson = {index:number; box:{x:number;y:number;w:number;h:number}; available:string[]};
-export type PersonLink = {index:number;bodyIndex:number|null;faceIndex:number|null;maskSlot?:number|null;maskId?:string|null;manualBox?:BodyPerson['box']|null};
+export type BodyPerson = {index:number; box:{x:number;y:number;w:number;h:number}; available:string[];croppedCheek?:boolean;croppedForehead?:boolean;waistAccess?:'belowArms'|'covered'|'right'|'left'|'seatedOcclusion'|'sleeveOcclusion'|null;imagePupils?:([number,number]|[])[]|null;protectedSpots?:[number,number,number][]|null};
+export type PersonLink = {index:number;manualPair?:boolean;pairMissing?:boolean;bodyIndex:number|null;faceIndex:number|null;maskSlot?:number|null;maskId?:string|null;manualBox?:BodyPerson['box']|null};
 export type Edit = {id: string; index?: number; label: string; when: string | number; source?: string; operation?:string; changed?: string[]};
 export type PhotoDocument = {
   photoId: string; revision: number; parameters: Values; locks: string[]; history: Edit[];
@@ -21,14 +21,14 @@ export type PhotoDocument = {
 export type Snapshot = {
   libraryTools?:boolean; explorerIntake?:boolean; peoplePreference?:string|null;
   renderMode?:'cpu'|'auto';
-  portraitLandmarks?:boolean; portraitPeople?:BodyPerson[]; portraitGeometry?:string; people?:PersonLink[];
+  portraitLandmarks?:boolean; canPairPeople?:boolean; portraitPeople?:BodyPerson[]; portraitGeometry?:string; people?:PersonLink[];
   channel: string; version: string; dataRoot: string; catalog: Photo[]; selectedId: string | null;
   document: PhotoDocument | null; controls: Control[]; presets: Recipe[]; userPresets: Recipe[]; bodyPeople?: BodyPerson[];
   capabilities?: Record<string, unknown>; provider?: {mode?: string; name?: string; configured?: boolean}; projects?: Project[];
 };
 export type Preview = {image: string; histogram: number[]; rgbHistogram?: number[][]; width: number; height: number};
 export type NormalizedPoint = {x:number; y:number};
-export type BrushStroke = {kind:'paint'|'erase'|'maskPaint'|'maskErase'|'protect'|'warp'|'heal'|'sampleRepair'|'redEye';points:NormalizedPoint[];radius:number;strength:number;edge?:string};
+export type BrushStroke = {kind:'paint'|'erase'|'maskPaint'|'maskErase'|'protect'|'warp'|'freeWarp'|'heal'|'structureHeal'|'textureHeal'|'sampleRepair'|'redEye'|'dodge'|'burn'|'detailSoften'|'detailEnhance'|'detailWarm'|'detailCool'|'detailErase';points:NormalizedPoint[];radius:number;strength:number;edge?:string};
 export type FaceRect = {x:number;y:number;width:number;height:number};
 export type Plan = {
   id:string; revision:number; values:Values; label:string; message:string; requestId:string;
@@ -52,6 +52,43 @@ declare global {
 }
 
 const listeners = new WeakSet<Host>();
+type FrameBridge={
+  addEventListener:(type:'sharedbufferreceived',fn:(ev:{additionalData?:{overview?:string};getBuffer():ArrayBuffer})=>void)=>void;
+  releaseBuffer:(data:ArrayBuffer)=>void
+};
+const awaitingFrame=new Map<string,()=>void>();
+const sharedFrames=new Map<string,string>();
+const held=new Set<string>();
+const supportsShared=new WeakSet<Host>();
+function installFrameTransfer(host:Host){
+  if(host!==window.chrome?.webview)return;
+  const channel=host as unknown as FrameBridge;
+  if(typeof channel.releaseBuffer!=='function')return;
+  try{
+    channel.addEventListener('sharedbufferreceived',ev=>{
+      const key=ev.additionalData?.overview;
+      if(typeof key!=='string'||!/^https:\/\/preview\.aiphoto\.invalid\/_overview\/[a-f0-9]{32}\.bmp$/.test(key))return;
+      let data:ArrayBuffer|undefined;
+      try{
+        data=ev.getBuffer();
+        if(data.byteLength<58||data.byteLength>54+4*2048*2048)return;
+        const view=new DataView(data);
+        if(view.getUint16(0,true)!==0x4d42||view.getUint32(2,true)!==data.byteLength)return;
+        const url=URL.createObjectURL(new Blob([data],{type:'image/bmp'}));
+        sharedFrames.set(key,url);held.add(url);
+        awaitingFrame.get(key)?.();
+        while(sharedFrames.size>3){
+          const first=sharedFrames.keys().next().value!;
+          const old=sharedFrames.get(first)!;
+          sharedFrames.delete(first);held.delete(old);URL.revokeObjectURL(old);
+        }
+      }catch{ /* Use the original in-memory URL on allocation or API failure. */ }
+      finally{if(data)try{channel.releaseBuffer(data);}catch{ /* Already detached. */ }}
+    });
+    supportsShared.add(host);
+  }catch{ /* Older WebView2 runtimes use the existing preview path. */ }
+}
+export const localFrame=(url:string)=>held.has(url)||/^https:\/\/preview\.aiphoto\.invalid\/_overview\/[a-f0-9]{32}\.bmp$/.test(url);
 const controlDefinitions = new WeakMap<Host,Control[]>();
 type WireState=Partial<Snapshot>&{catalogToken?:string;catalogBase?:string;catalogPhoto?:Photo;reuseControlDefinitions?:boolean;
   maskSlot?:number;targetPerson?:number;importErrors?:unknown[]};
@@ -116,6 +153,10 @@ function receiveState(host:Host,entry:Pending,message:Reply,wire:WireState){
     if(!state.controls){resync();return;}
   }
   if(ordered&&state.catalog){
+    if(latest&&(session!==latest.session||latest.state.selectedId!==state.selectedId)){
+      for(const url of held)URL.revokeObjectURL(url);
+      held.clear();sharedFrames.clear();
+    }
     const {maskSlot,targetPerson,importErrors,...snapshot}=state;
     catalogs.set(host,{session,order,state:snapshot,positions});
   }
@@ -129,6 +170,7 @@ export async function invoke<T>(method: string, args: Args = {}): Promise<T> {
   const host = (injected as Host | undefined) || window.chrome?.webview;
   if (!host) throw new Error('请从 AIPhotoStudio 桌面程序打开工作台。');
   if (!listeners.has(host)) {
+    installFrameTransfer(host);
     host.addEventListener('message', ({data}) => {
       let message: Reply;
       try { message = typeof data === 'string' ? JSON.parse(data) : data; } catch { return; }
@@ -137,6 +179,26 @@ export async function invoke<T>(method: string, args: Args = {}): Promise<T> {
       waiting.delete(message.requestId);
       window.clearTimeout(entry.timer);
       if (!message.ok) {entry.reject(new Error(messageOf(message.error)));return;}
+      if(entry.method==='preview'&&supportsShared.has(host)){
+        const frame=message.result as Preview|null;
+        if(frame&&frame.image?.startsWith('https://preview.aiphoto.invalid/_overview/')){
+          const key=frame.image;
+          // WebView2 dispatches buffer and message events on independent
+          // queues. Resolve either order, and never wait on a missing buffer.
+          const deliver=()=>{
+            awaitingFrame.delete(key);
+            const url=sharedFrames.get(key);
+            if(url)frame.image=url;
+            entry.resolve(frame);
+          };
+          if(sharedFrames.has(key))deliver();
+          else{
+            const timer=window.setTimeout(deliver,40);
+            awaitingFrame.set(key,()=>{window.clearTimeout(timer);deliver();});
+          }
+          return;
+        }
+      }
       const state=message.result as WireState|null;
       if(state&&(Array.isArray(state.catalog)||state.catalogBase!==undefined||state.catalogPhoto!==undefined))
         receiveState(host,entry,message,state);
@@ -146,6 +208,7 @@ export async function invoke<T>(method: string, args: Args = {}): Promise<T> {
   }
   const id = requestId();
   return new Promise<T>((resolve, reject) => {
+    if(method==='preview'&&args.localImage===true&&supportsShared.has(host))args={...args,sharedImage:true};
     const cached=catalogs.get(host);
     const entry:Pending={method,session:cached?.session,base:method==='commit'?cached:undefined,resolve:(v:unknown)=>resolve(v as T),reject};
     if (!['importFiles', 'importFolder', 'export', 'batchExport', 'exportShareProfiles', 'providerSettings', 'importLut', 'exportRecipe', 'importRecipe', 'matchColor',
@@ -215,6 +278,22 @@ export function sameRecipe(a:Recipe,b:Recipe) {
 const lightKeys=new Set(['exposure','contrast','highlights','shadows','whites','blacks']);
 const colorKeys=new Set(['temperature','tint','vibrance','saturation']);
 export function manualGroup(c:Control) {
+  const face=c.key.match(/^portrait_p\d+_(.+)$/)?.[1];
+  if(face){
+    if(face==='eye_size_natural')return '眼睛与虹膜';
+    if(face==='left_iris_size')return '单独调整画面左眼';
+    if(face==='right_iris_size')return '单独调整画面右眼';
+    if(face==='id_face_symmetry'||face==='selfie_perspective')return '局部脸型与提拉';
+    if(/^(acne_|skin_|selfie_|mixed_light_|neck_lines|forehead_lines|smile_lines|eye_circle|eye_bag)/.test(face))return '皮肤、肤色与光影';
+    if(/^(hair_|hairline)/.test(face))return '发际线与头发';
+    if(/brow/.test(face))return '独立眉形与眉色';
+    if(/cheek|temple|double_chin|chin_shadow/.test(face))return '局部脸型与提拉';
+    if(/^(nose_tip|nose_size|nose_length|mouth_size|philtrum|lip_peak)|lip_fullness_position/.test(face))return '鼻尖与唇峰';
+    if(/mouth_corner|^smile$|teeth_|gum_show|lip_color|lip_swatch|lip_lightness|lip_saturation|lip_relief|makeup_fade|eyeliner_fade|mascara_fade|blush/.test(face))return '表情、牙齿与淡妆';
+  }
+  if(/^portrait_p\d+_pigment_/.test(c.key))return '分区淡斑';
+  if(/^portrait_p\d+_left_eye_/.test(c.key))return '单独调整画面左眼';
+  if(/^portrait_p\d+_right_eye_/.test(c.key))return '单独调整画面右眼';
   if(c.group!=='基础')return c.group;
   return lightKeys.has(c.key)?'光影':colorKeys.has(c.key)?'色彩':'细节';
 }

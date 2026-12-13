@@ -1,5 +1,7 @@
 import React,{useRef} from 'react';
-import {Photo,Values,clamp} from './model';
+import {FrameCheck} from './frame-check';
+import {BodyPerson,Photo,Preview,Values,clamp} from './model';
+import {composition,portraitCrop,portraitCrops,suggestedSide} from './portrait-framing';
 import {frameChanges,frameKeys,frameLayout,frameRatios,frameValues} from './framing';
 import {Icon} from './icons';
 import {ControlVisit,useVisitPanel} from './adjusted';
@@ -7,12 +9,13 @@ import {FrameMarks,FrameTool} from './frame-marks';
 import {pageKeys,pageLayout,pageRatios} from './frame-page';
 
 type Props={
-  photo:Photo; values:Values; saved:Values; locks:string[]; preview:boolean; busy:boolean; visit?:ControlVisit; tool:FrameTool; choose:(tool:FrameTool)=>void;incomplete:boolean;
+  frame?:Preview|null; photo:Photo; face?:BodyPerson; people:BodyPerson[]; values:Values; saved:Values; locks:string[]; preview:boolean; busy:boolean; visit?:ControlVisit; tool:FrameTool; choose:(tool:FrameTool)=>void;incomplete:boolean;
   change:(v:Values)=>void; toggle:()=>void; apply:()=>void; cancel:()=>void; info:(key:string)=>void;
 };
-export function FramingPanel({photo,values,saved,locks,preview,busy,visit,tool,choose,incomplete,change,toggle,apply,cancel,info}:Props){
+export function FramingPanel({frame,photo,face,people,values,saved,locks,preview,busy,visit,tool,choose,incomplete,change,toggle,apply,cancel,info}:Props){
   const panel=useVisitPanel<HTMLElement>(visit);
   const layout=frameLayout(photo.width,photo.height,values);
+  const side=face?suggestedSide(photo.width,photo.height,face,values):0;
   const fieldMenu=(key:string,label:string)=><button className="frame-field-menu" aria-label={label+'参数选项'} disabled={busy}
     title={label+'的锁定与历史'} onClick={()=>info(key)}><Icon size={13} name={locks.includes(key)?'lock':'dots'}/></button>;
   const slider=(key:string,label:string,min:number,max:number,suffix:string,remaining=false)=> {
@@ -27,6 +30,22 @@ export function FramingPanel({photo,values,saved,locks,preview,busy,visit,tool,c
       {(['crop','line','page'] as const).map((mode,i)=><button key={mode} aria-pressed={tool===mode&&!preview} disabled={busy||mode==='line'&&locks.includes('frame_angle')}
         onClick={()=>choose(mode)}>{['取景框','画线拉正','四角拉正'][i]}</button>)}
     </div>
+    {tool==='crop'&&face&&<div className="portrait-actions" aria-label="按所选人脸取景">{portraitCrops.map(preset=>{
+      const next=portraitCrop(photo.width,photo.height,face.box,values,preset,locks);
+      return <button key={preset.ratio} type="button" className="secondary small" disabled={busy||!next} onClick={()=>{if(next)change(next);}}>{preset.label}</button>;
+    })}</div>}
+    {tool==='crop'&&face&&<FrameCheck photo={photo} values={values} change={change} locks={locks} key={photo.id+'-'+face.index} face={face} layout={layout} frame={frame} preview={preview} toggle={toggle} busy={busy||incomplete}/>}
+    {tool==='crop'&&face&&<details className="local-section frame-ideas">
+      <summary>人像留白建议</summary>
+      <p>左右留白按当前人物取景，合影照顾全部已检测人脸。可以拖动取景框，确认前可取消。</p>
+      <div className="portrait-actions">{([-1,1,0] as const).map(dir=>{
+        const next=composition(photo.width,photo.height,dir?[face]:people,values,locks,dir);
+        const label=dir===-1?'左侧留白':dir===1?'右侧留白':people.length>1?'合影留边':'头顶留白';
+        return <button key={dir} type="button" className="secondary small" aria-label={label} disabled={busy||!next}
+          title={next?'自由比例 · '+label:'当前边界或锁定设置无法提供此取景'} onClick={()=>{if(next)change(next);}}>{label}{dir&&side===dir?' · 建议':''}</button>;
+      })}</div>
+      {side!==0&&<p>根据双眼位置估计朝向，请按实际视线选择。</p>}
+    </details>}
     {tool==='page'&&<><div className="frame-field" data-parameter="frame_doc_ratio"><label>纸面比例<select aria-label="纸面比例" value={values.frame_doc_ratio}
       disabled={busy||locks.includes('frame_doc_ratio')} onChange={e=>change({...values,frame_doc_ratio:Number(e.target.value)})}>
       {pageRatios.map((ratio,i)=><option key={ratio} value={i}>{ratio}</option>)}</select></label>{fieldMenu('frame_doc_ratio','纸面比例')}</div>

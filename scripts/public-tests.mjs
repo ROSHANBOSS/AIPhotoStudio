@@ -17,6 +17,6 @@ for(const name of ['Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.Win
 }
 for(const [file,main] of [['PreviewPngChecks','PreviewPngChecks'],['PersonalExportFaultTests','AIPhotoStudio.Tests.PersonalExportFaultTests']]){
   const exe=join(scratch,file+'.exe');
-  compile(exe,main,[...sources('native'),join(root,'tests',file+'.cs')],['/target:exe','/define:STABLE']);
+  compile(exe,main,[...sources('native'),join(root,'tests',file+'.cs')],['/target:exe','/define:PUBLIC_PORTABLE']);
   execFileSync(exe,[join(scratch,'library-check')],{cwd:scratch,stdio:'inherit',windowsHide:true});
 }

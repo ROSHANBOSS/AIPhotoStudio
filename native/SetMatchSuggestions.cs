@@ -53,7 +53,11 @@ namespace AIPhotoStudio
                 bodies=new byte[BodyAssets.MaskSide*BodyAssets.MaskSide];
                 foreach(var person in pose.Subjects)
                     for(int i=0;i<bodies.Length;i++)bodies[i]=Math.Max(bodies[i],person.Mask[i]);
-                coveredBodies=faces.Length>0&&PhotoPeople.Match(pose.Subjects,faces).All(p=>!p.faceIndex.HasValue||p.bodyIndex.HasValue);
+                var pairs=PhotoPeople.Match(pose.Subjects,faces);
+#if !STABLE
+                pairs=BodyAssets.WithPairs(pose,faces,pairs);
+#endif
+                coveredBodies=faces.Length>0&&pairs.All(p=>!p.faceIndex.HasValue||p.bodyIndex.HasValue);
             }
         }
 
@@ -66,7 +70,7 @@ namespace AIPhotoStudio
                 Array.IndexOf(PortraitControls.Keys,PortraitControls.Suffix(p.Key))>=Array.IndexOf(PortraitControls.Keys,"slim")))return false;
             double warp;
             if(values.TryGetValue("local_warp",out warp)&&warp==0)return true;
-            return !LocalEdits.ReadSet(values).primary.Any(s=>s.kind=="warp"&&s.strength>0);
+            return !LocalEdits.ReadSet(values).primary.Any(s=>LocalEdits.IsWarp(s.kind)&&s.strength>0);
         }
 
         internal static byte[] Category(Dictionary<string,object> args,string key)

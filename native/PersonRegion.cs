@@ -129,7 +129,12 @@ namespace AIPhotoStudio
             if(args.TryGetValue("mesh",out encoded)&&encoded is string)
             {
                 try{
-                    var found=PortraitAssets.Save(ticket.Hash,ticket.Region.MapFace((string)encoded),draft);
+                    var mapped=ticket.Region.MapFace((string)encoded);
+                    if(args.ContainsKey("eyeVisibility"))mapped["eyeVisibility"]=new[]{args["eyeVisibility"]};
+                    var guardInput=await CropGuardInput(ticket.Id,ticket.Revision,mapped);
+                    Selected(args);
+                    if(ticket!=regionTicket)throw new InvalidOperationException("人物补检结果已过期，请重试。");
+                    var found=PortraitAssets.Save(ticket.Hash,mapped,draft,guardInput);
                     var merged=PortraitAssets.Merge(before,found,out slots,draft);
                     if(!PortraitAssets.CanReplace(before,merged,locks,draft))throw new InvalidOperationException("人脸定位与原有调整不一致。");
                     face=slots[0];

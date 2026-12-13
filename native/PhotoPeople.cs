@@ -12,6 +12,10 @@ namespace AIPhotoStudio
         public int? maskSlot {get;set;}
         public string maskId {get;set;}
         public BodyBox manualBox {get;set;}
+#if !STABLE
+        public bool manualPair {get;set;}
+        public bool pairMissing {get;set;}
+#endif
     }
 
     internal static class PhotoPeople
@@ -72,7 +76,12 @@ namespace AIPhotoStudio
                 for(int f=0;f<meshes.Length;f++)unpaired.Add(new PhotoPerson{index=unpaired.Count,faceIndex=f});
                 return unpaired.ToArray();
             }
-            return Match(poses,meshes);
+            var automatic=Match(poses,meshes);
+#if !STABLE
+            return BodyAssets.WithPairs(body,meshes,automatic);
+#else
+            return automatic;
+#endif
         }
 
         internal static PhotoPerson[] Describe(IDictionary<string,double> values)

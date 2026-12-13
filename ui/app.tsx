@@ -14,7 +14,9 @@ import {useGridExposure} from './set-review-grid';
 import {keyMarks,markLabels,writeReview} from './set-review-data';
 import {RelinkDialog} from './relink';
 import {CaptureIntake} from './capture';
-import {allCriteria,matchesCriteria} from './library-filters';
+import {allCriteria} from './library-filters';
+import {PortraitQueue} from './portrait-queue';
+import {OutputReview} from './output-review';
 import {LibraryStorage} from './library-storage';
 import {DraftList,PhotoVersions,receiveMedia,useMediaIntake,ExplorerIntake} from './library-workflow';
 import {useRecoverySchedule} from './library-recovery';
@@ -23,13 +25,14 @@ import {PhotoCanvas, ViewCommand, usePreview} from './preview';
 import {PinnedTools,FeedbackSummary} from './workspace-tools';
 import {useWhiteBalance,WhiteBalancePanel,WhitePoints} from './white-balance';
 import {ColorBandPanel,useColorBand} from './color-band';
-import {AiPanel, ChatItem, ProposalReview, StagedPlan} from './assistant';
+import {AiPanel, ChatItem, ChangeLink, changeContext, ProposalReview, StagedPlan} from './assistant';
 import {BatchDialog, CopyRecipeDialog, HistoryPanel, PresetDialog, ProjectDialog, ShortcutDialog} from './dialogs';
 import {LocalOverlay, LocalPanel, isSpotRepair, localSection, useLocalEdits} from './local';
 import {SegmentOverlay, SegmentPanel, useSegmentation} from './segment';
 import {BodyPanel} from './body-panel';
 import {AreaOverlay,AreaPanel,AreaTool,useAreaEditor} from './area-tools';
-import {PortraitPanel} from './portrait';
+import {PortraitPanel,PupilMarkers} from './portrait';
+import {PortraitPresets} from './portrait-presets';
 import {PeopleBoxes,PeopleChoices,PeopleContext,usePhotoPeople} from './people';
 import {PeopleImpact} from './people-impact';
 import {PersonSearchContext,PersonSearchOverlay,usePersonSearch} from './person-search';
@@ -43,12 +46,13 @@ import {CopyReview} from './share-review';
 import {AnnotationEditor} from './annotation-editor';
 import {CollageDialog} from './collage-dialog';
 import {mayHaveAlpha,PaperView,TransparencyControl} from './transparency';
+import {GainPreview,ColorProof} from './gain-preview';
 import {InputGamut} from './input-gamut';
 import {AdjustedPanel,AdjustmentTarget,ControlVisit,controlVisit} from './adjusted';
 
 type Mode = 'editor' | 'library';
 type Inspector = 'manual' | 'ai' | 'history' | 'local' | 'body' | AreaTool;
-type Dialog = 'removed' | 'batch' | 'sets' | 'relink' | 'capture' | 'preset' | 'keys' | 'recipe' | 'copyRecipe' | 'info' | 'projects' | 'exportResult' | 'exportSettings' | 'exportSaved' | 'copyShare' | 'annotations' | 'collage' | null;
+type Dialog = 'portraitQueue' | 'outputs' | 'removed' | 'batch' | 'sets' | 'relink' | 'capture' | 'preset' | 'keys' | 'recipe' | 'copyRecipe' | 'info' | 'projects' | 'exportResult' | 'exportSettings' | 'exportSaved' | 'copyShare' | 'annotations' | 'collage' | null;
 type StudioState = Snapshot & {languagePreference?:LanguagePreference;providerName?: string; importErrors?: unknown[];maskSlot?:number;draftIndex?:string[]};
 const noop = () => {};
 const empty: Photo[] = [];
@@ -59,6 +63,8 @@ function edgeForView(photo:Photo, zoom:number) {
 
 function App() {
   const [state, setState] = useState<StudioState | null>(null);
+  // Public previews share the previous release's library channel.
+  const personalEditing=state?.capabilities?.personalEditing===true||state?.channel==='development';
   const stateRef = useRef<StudioState | null>(null);
   const [preference,setPreference]=useState<LanguagePreference>({language:null,askOnStartup:false});
   const [languageDialog,setLanguageDialog]=useState<'startup'|'settings'|null>(null);
@@ -109,6 +115,8 @@ function App() {
   const [peek, setPeek] = useState(false);
   const [zoom, setZoom] = useState(100);
   const [showFaceBoxes,setShowFaceBoxes]=useState(true);
+  const [focusedFace,setFocusedFace]=useState<{photo:string;index:number}>();
+  const [pupilPhoto,setPupilPhoto]=useState('');
   const [faceSearchPhoto,setFaceSearchPhoto]=useState('');
   const [showPersonBoxes,setShowPersonBoxes]=useState(true);
   const [showImpact,setShowImpact]=useState(true);
@@ -131,7 +139,7 @@ function App() {
   const catalog = state?.catalog || empty;
   const photo = catalog.find(p=>p.id === state?.selectedId) || null;
   const capabilities = state?.capabilities || {};
-  const areaTool=mode==='editor'&&rightOpen&&(inspector==='privacy'||inspector==='guard')?inspector:null;
+  const areaTool=mode==='editor'&&rightOpen&&(inspector==='privacy'||inspector==='guard'||inspector==='faceGuard'||inspector==='waist'||inspector==='shoulders')?inspector:null;
   const storedDrafts=useEditingDrafts(tell);
   useRecoverySchedule(!!state?.explorerIntake);
   useMediaIntake(!!state?.libraryTools&&!dialog&&!languageDialog,files=>{
@@ -140,9 +148,9 @@ function App() {
     void receiveMedia(files,async next=>{await loadDrafts(next);adopt(next);setFilter({kind:'all'});setQuery('');setMode('editor');},error=>errors.push(error))
       .finally(()=>{end();if(errors.length)tell(errors.join('\n'),true);});
   });
-  const areaEditor=useAreaEditor(photo?.id,doc?.revision??0,areaTool,storedDrafts.write);
+  const areaEditor=useAreaEditor(photo?.id,doc?.revision??0,areaTool,storedDrafts.write,capabilities.guardLines===true);
   const pendingPrivacy=(ids?:string[])=>storedDrafts.privacy(ids)||areaEditor.pendingPrivacy(ids);
-  const areaStatus=photo&&pendingPrivacy([photo.id])?'隐私遮挡待应用':areaEditor.dirty?'文字保护待应用':'';
+  const areaStatus=photo&&pendingPrivacy([photo.id])?'隐私遮挡待应用':areaEditor.dirty?(areaTool==='faceGuard'?'五官保护待应用':areaTool==='shoulders'?'肩线校平待应用':areaTool==='waist'?'衣缘收束待应用':'文字保护待应用'):'';
   const areaLocating=!!areaTool&&!areaEditor.preview;
   const canFrame=!!state?.controls.some(c=>c.key==='frame_angle');
   const crop=useFrameDraft(doc,storedDrafts.write);
@@ -162,41 +170,86 @@ function App() {
   const local=useLocalEdits(photo,doc?.revision??0,canBrush && mode==='editor' && (inspector==='local'||inspector==='ai'),tell,mode==='editor'&&rightOpen&&inspector==='local',storedDrafts.write);
   const finishKind=local.masks.find(m=>m.slot===local.slot)?.kind;
   const garmentMask=finishKind==='clothes'||finishKind==='fabric';
-  const maskLightKeys=(finishKind==='lens'||finishKind==='fabric'?[]:['exposure','shadows','highlights','temperature','saturation'])
+  const portraitBrushLabel=finishKind==='browFiber'?'补眉浓度':finishKind==='enamel'?'牙釉质提亮去黄':finishKind==='matureSkin'?'保留肌理减淡细纹':'';
+  const maskLightKeys=(finishKind==='lens'||finishKind==='fabric'||portraitBrushLabel?[]:['exposure','shadows','highlights','temperature','saturation'])
     .map(key=>(local.slot>0?'local_m'+local.slot+'_':'local_')+key);
-  const finishLabel=finishKind==='skin'?'协调脸颈与手臂肤色':garmentMask?'淡化衣褶':finishKind==='backdrop'?'淡化背景布折痕':'';
+  const finishLabel=portraitBrushLabel||(finishKind==='skin'?'协调脸颈与手臂肤色':garmentMask?'淡化衣褶':finishKind==='backdrop'?'淡化背景布折痕':'');
   const finishKey='local_m'+local.slot+'_finish';
   if(finishLabel)maskLightKeys.push(finishKey);
   const finishPrefix='local_m'+local.slot+'_';
   maskLightKeys.push((local.slot>0?finishPrefix:'local_')+'strength');
-  if(finishKind==='backdrop')maskLightKeys.push(finishPrefix+'backgroundBlur',finishPrefix+'backgroundOutput');
+  if(finishKind==='backdrop'){
+    maskLightKeys.push(finishPrefix+'backgroundBlur',finishPrefix+'backgroundOutput');
+    if(doc?.parameters[finishPrefix+'backgroundOutput']||doc?.parameters[finishPrefix+'matte'])maskLightKeys.push(finishPrefix+'matte');
+  }
+  const lensInkKeys=['lensliner','lenslash'].map(key=>finishPrefix+key);
+  const lensInk=finishKind==='matureSkin'&&(
+    !!local.masks.find(m=>m.slot===local.slot)?.name.startsWith('镜内眼妆')||
+    lensInkKeys.some(key=>!!doc?.parameters[key]));
+  const featureKeys=['axisheight','axiswidth','axisguard'].map(key=>finishPrefix+key);
+  const featureLayer=finishKind==='matureSkin'&&(
+    !!local.masks.find(m=>m.slot===local.slot)?.name.startsWith('单侧五官微调')||
+    featureKeys.some(key=>!!doc?.parameters[key]));
+  if(finishKind==='matureSkin'){
+    const skinKeys=['bodyspots','skinpick','sidefill','spotselect','shineguard'].map(key=>finishPrefix+key);
+    if(lensInk){
+      maskLightKeys.length=0;
+      maskLightKeys.push(...lensInkKeys,finishPrefix+'strength');
+      if(featureLayer)maskLightKeys.push(...featureKeys);
+      if([finishKey,...skinKeys].some(key=>!!doc?.parameters[key]))maskLightKeys.push(finishKey,...skinKeys);
+    }else if(featureLayer){
+      maskLightKeys.length=0;
+      maskLightKeys.push(...featureKeys,finishPrefix+'strength');
+      // Keep previously saved mixed edits visible even after renaming the layer.
+      if([finishKey,...skinKeys].some(key=>!!doc?.parameters[key]))maskLightKeys.push(finishKey,...skinKeys);
+    }else maskLightKeys.push(...skinKeys,...featureKeys,...lensInkKeys);
+  }
   if(finishKind==='skin')maskLightKeys.push(finishPrefix+'skintone');
   if(garmentMask||finishKind==='backdrop')maskLightKeys.push(finishPrefix+'finefold',finishPrefix+'broadfold');
-  if(garmentMask)maskLightKeys.push(finishPrefix+'fabricguard');
+  if(personalEditing&&garmentMask)maskLightKeys.push(finishPrefix+'veil');
+  if(personalEditing&&(finishKind==='backdrop'||finishKind==='fabric'))maskLightKeys.push(finishPrefix+'floor');
+  if(garmentMask)maskLightKeys.push(finishPrefix+'fabricguard',finishPrefix+'weavefold',finishPrefix+'plaidfold',finishPrefix+'checkfold');
   if(finishKind==='lens')maskLightKeys.push(finishPrefix+'lensglare');
   const segment=useSegmentation(photo?.id||null,doc?.revision??0,renderEdge);
   const region=localSection(local.section,canBrush,canFace,canSegment);
   const faceMode=region==='face',segmentMode=region==='segment'&&canSegment;
+  useEffect(()=>{if(inspector!=='local'||!faceMode||mode!=='editor'||!rightOpen||photo?.id!==pupilPhoto)setPupilPhoto('');},
+    [inspector,faceMode,mode,rightOpen,photo?.id,pupilPhoto]);
   const faceLightOnly=!!photo&&faceSearchPhoto===photo.id&&inspector==='local'&&faceMode;
   useEffect(()=>{if(inspector!=='local'||!faceMode||mode!=='editor'||photo?.id!==faceSearchPhoto)setFaceSearchPhoto('');},
     [inspector,faceMode,mode,photo?.id,faceSearchPhoto]);
   const segmentView=segmentMode&&inspector==='local'&&rightOpen&&segment.active;
-  const subjects=usePhotoPeople(state,()=>{abandonTransient();setParam(null);local.cancelMask();});
+  const subjects=usePhotoPeople(state,()=>{abandonTransient();setParam(null);local.cancelMask();},pairPerson);
+  const facePerson=subjects.active?.face;
+  const [jumpFace,requestJump]=useState<{id:string;index:number;anchor:string}>();
+  useEffect(()=>{
+    if(!jumpFace||!state||state.selectedId!==jumpFace.id)return;
+    requestJump(undefined);
+    const target=subjects.all.find(p=>p.face?.index===jumpFace.index);
+    if(!target||state.portraitGeometry!==jumpFace.anchor){tell('定位已改变，请手动选择人物。',true);return;}
+    subjects.focus(state,target.index);
+  },[jumpFace,state?.selectedId]);
+  // A new detection invalidates links even if the same photo remains selected.
+  const linkScope=JSON.stringify([doc?.photoId,facePerson?.index,...Array.from({length:5},(_,i)=>doc?.parameters['portrait_ref'+i])]);
+  const [faceLinks,setFaceLinks]=useState<{scope:string;indices:number[]}>({scope:'',indices:[]});
+  const linkedIndices=faceLinks.scope===linkScope?faceLinks.indices:[];
+  const eligiblePeers=subjects.visible.filter(person=>person.face&&person.face.index!==facePerson?.index);
   const search=usePersonSearch(photo?.id,doc?.revision??0,mode==='editor'&&rightOpen&&(inspector==='ai'||inspector==='body'||inspector==='local'&&faceMode),
     (next,index)=>{if(adoptBody(next))subjects.focus(next,index);},()=>void manualPersonMask());
   useEffect(()=>{if(search.active?.phase==='draw'||search.active?.phase==='manualDraw'){abandonTransient();setCompare(false);setPeek(false);}},[search.active?.phase]);
   const warpedHeal=region==='brush'&&(local.tool==='redEye'||isSpotRepair(local.tool)&&(doc?.parameters.local_warp??100)!==0&&local.strokes.some(s=>
-    s.kind==='warp'&&s.strength>0&&s.points.length===2&&(s.points[0].x!==s.points[1].x||s.points[0].y!==s.points[1].y)));
+    (s.kind==='warp'||s.kind==='freeWarp')&&s.strength>0&&s.points.length===2&&(s.points[0].x!==s.points[1].x||s.points[0].y!==s.points[1].y)));
   const healView=warpedHeal&&inspector==='local'&&rightOpen;
   const rangeView=inspector==='local'&&rightOpen&&!!local.range;
-  const neutralPick=areaLocating||segmentView||(healView&&!local.healPreview)||!!search.active||rangeView&&local.visible&&local.bypassSlot===undefined;
+  const checkingPupils=!!photo&&pupilPhoto===photo.id&&!!facePerson?.imagePupils?.some(p=>p.length>0)&&mode==='editor'&&rightOpen&&inspector==='local'&&faceMode&&!search.active;
+  const neutralPick=checkingPupils||areaLocating||segmentView||(healView&&!local.healPreview)||!!search.active||rangeView&&local.visible&&local.bypassSlot===undefined;
   useEffect(()=>{if(rangeView){setCompare(false);setPeek(false);closePicking();}},[rangeView]);
   useEffect(()=>{
     if(healView&&!local.healPreview){setCompare(false);setPeek(false);closePicking();}
   },[healView,local.healPreview]);
   const localShapes = inspector==='local'&&region==='brush'&&local.dirty&&!local.conflict ? local.strokes : undefined;
   const localGradient=inspector==='local'&&region==='brush'?local.gradientPreview??local.rangePreview:undefined;
-  const baseVisible = useMemo(()=>filterPhotos(catalog,filter,query,state?.projects).filter(p=>matchesCriteria(p,criteria)),[catalog,filter,query,state?.projects,criteria]);
+  const baseVisible = useMemo(()=>filterPhotos(catalog,filter,query,state?.projects,criteria),[catalog,filter,query,state?.projects,criteria]);
   const gridExposure=useGridExposure(baseVisible,mode==='library'&&capabilities.setReview===true);
   const visible=gridExposure.items;
   const groupRecipes = chosen.length && doc && state ? recipeValues(chosen,state.controls,doc,strength,additive) : undefined;
@@ -219,11 +272,10 @@ function App() {
   const working = !!busy || !state;
   const editableControls=useMemo(()=>publicControls(state?.controls||[]),[state?.controls]);
   const hasSavedPaint=!!local.alpha||!!local.savedGradient||local.base.some(s=>(s.kind==='paint'||s.kind==='maskPaint')&&s.strength>0);
-  const savedWarp=local.base.some(s=>s.kind==='warp'&&s.strength>0);
+  const savedWarp=local.base.some(s=>(s.kind==='warp'||s.kind==='freeWarp')&&s.strength>0);
   const faceSelected=!!doc && doc.parameters.portrait_face_w>0 && doc.parameters.portrait_face_h>0;
   const portraitPeople=state?.portraitPeople??[];
   const privacyFaces=portraitPeople.length?portraitPeople.map(({box})=>({x:box.x,y:box.y,width:box.w,height:box.h})):local.faces?.faces??[];
-  const facePerson=subjects.active?.face;
   const segmentSaved=!!doc&&[0,1,2,3,4].some(i=>{
     const part=doc.parameters['segment_ref'+i];return Number.isFinite(part)&&part!==0;
   });
@@ -238,7 +290,8 @@ function App() {
       c.group==='人体美型'&&bodyPerson&&bodyPerson.index>0?{...c,label:c.label.replace(/^人物 \d+ · /,'')}:c),[editableControls,facePerson,bodyPerson,faceSelected,subjects.all.length,finishKey,finishLabel,segmentSaved]);
   const aiControls=activeControls.filter(c=>!c.key.startsWith('local_') || subjects.active?.manual&&c.key==='local_m'+subjects.active.manual.slot+'_exposure' || (c.key==='local_warp'?savedWarp:hasSavedPaint&&(maskLightKeys.includes(c.key)||local.slot===0&&c.key==='local_smooth')));
   const lightTool=region==='brush'&&['paint','erase','hand'].includes(local.tool);
-  const regionalControls=activeControls.filter(c=>faceMode?portraitControl(c):segmentMode?segmentKeys.includes(c.key)&&!segment.active:(local.slot===0&&c.key.startsWith('local_')&&c.group!=='独立蒙版'&&local.strokes.length>0&&(!lightTool||!maskLightKeys.includes(c.key))));
+  const faceControls=useMemo(()=>activeControls.filter(portraitControl),[activeControls]);
+  const regionalControls=faceMode?faceControls:activeControls.filter(c=>segmentMode?segmentKeys.includes(c.key)&&!segment.active:(local.slot===0&&c.key.startsWith('local_')&&c.group!=='独立蒙版'&&local.strokes.length>0&&(!lightTool||!maskLightKeys.includes(c.key))));
   const savedLocal=useMemo(()=>state?.controls.some(c=>c.group==='局部资源' && (doc?.parameters[c.key]??c.initial)!==c.initial),[state?.controls,doc?.parameters]);
   const manualControls=useMemo(()=>activeControls.filter(c=>c.group!=='独立蒙版'&&(!c.key.startsWith('local_')||savedLocal||local.base.length>0)),[activeControls,savedLocal,local.base.length]);
   const duplicateName=!!proposedName.trim() && [...(state?.presets||[]),...(state?.userPresets||[])]
@@ -249,8 +302,8 @@ function App() {
     setNotice({text, error, id:requestId(), restore});
     if(!restore)noticeTimer.current = window.setTimeout(()=>setNotice(null), error?8500:4300);
   }
-  function appendChat(id: string, who: ChatItem['who'], text: string) {
-    const item={id:requestId(), who, text};
+  function appendChat(id: string, who: ChatItem['who'], text: string,changes?:ChangeLink[]) {
+    const item={id:requestId(), who, text,changes};
     setChat(all=>({...all,[id]:[...(all[id] || []),item].slice(-80)}));
   }
   function abandonTransient() {
@@ -360,9 +413,25 @@ function App() {
       void submitValues(white.values,'白平衡吸管 · 候选 '+white.session?.active,'manual',white.active.token);
   }
   useEffect(()=>{if(mode!=='editor'||inspector!=='manual')closePicking();},[mode,inspector]);
-  function setView(action:ViewCommand['action']) {setViewCommand(v=>({action,serial:v.serial+1}));}
+  function setView(action:ViewCommand['action']) {
+    if(action==='fit')setFocusedFace(undefined);
+    setViewCommand(v=>({action,serial:v.serial+1}));
+  }
+  const boxesVisible=showFaceBoxes&&(!focusedFace||focusedFace.photo!==photo?.id);
+  useEffect(()=>{
+    if(!focusedFace)return;
+    if(focusedFace.photo!==photo?.id||!facePerson||!faceMode||inspector!=='local'||mode!=='editor'){
+      setFocusedFace(undefined);
+    }else if(focusedFace.index!==facePerson.index)inspectFace();
+  },[photo?.id,facePerson?.index,faceMode,inspector,mode,focusedFace]);
+  function inspectFace(){
+    if(!photo||!facePerson)return;
+    setFocusedFace({photo:photo.id,index:facePerson.index});
+    setViewCommand(v=>({action:'face',serial:v.serial+1,id:photo.id,box:facePerson.box}));
+  }
   function showInspector(value: Inspector) {setAdjustedPhoto('');setVisit(undefined);setMode('editor');setRightOpen(true);setInspector(value);}
   function openArea(tool:AreaTool){abandonTransient();setCompare(false);setPeek(false);showInspector(tool);areaEditor.setPreview(false);setView('fit');}
+  function closeArea(){showInspector(areaTool==='privacy'?'manual':areaTool==='faceGuard'?'local':'body');}
   function handleRecovered(key:string,keep:boolean){
     if(!doc)return;
     const id=doc.photoId,kind=key.slice(id.length+1);
@@ -384,7 +453,7 @@ function App() {
   async function saveAreas(){
     if(!photo||!doc||!areaTool||!areaEditor.ready||!areaEditor.dirty)return;
     const next=await mutate('areaSave',{id:photo.id,revision:doc.revision,areaTool,areas:areaEditor.marks});
-    if(next){areaEditor.saved();showInspector(areaTool==='privacy'?'manual':'body');setView('fit');}
+    if(next){areaEditor.saved();closeArea();setView('fit');}
   }
   function locateAdjustment(target:AdjustmentTarget) {
     if(!doc||!state||working)return;
@@ -450,6 +519,7 @@ function App() {
     tell('已从图库移除「'+target.name+'」。磁盘原片和编辑记录已保留。',false,{id:target.id,revision:revision+1});
   }
   function draftMany(values:Values) {
+    setPupilPhoto('');
     if(!draft)gesture.current++;
     intent.current++; setPending(null); setChosen([]); closePicking();
     setDraft(values);
@@ -470,7 +540,7 @@ function App() {
     setDraft(undefined);
   }
   function togglePreset(recipe:Recipe) {
-    if(!doc||busyRef.current) return;
+    if(!doc||busyRef.current||areaTool) return;
     intent.current++; setPending(null); setDraft(undefined); closePicking(); setMode('editor');
     if(!chosen.length) {setStrength(100); setAdditive(false);}
     setChosen(list=>list.some(p=>sameRecipe(p,recipe))?list.filter(p=>!sameRecipe(p,recipe)):[...list,recipe]);
@@ -532,6 +602,15 @@ function App() {
     }catch(error){if(planJob.current===job)tell(messageOf(error),true);}
     finally{if(planJob.current===job){planJob.current='';setGenerating(false);}}
   }
+  async function pairPerson(bodyIndex:number,faceIndex:number):Promise<void>{
+    if(!photo||!doc||busyRef.current)return;
+    if(adjustment||draft||pending||chosen.length||local.dirty||local.gradient||local.range||areaEditor.dirty||crop.hasDraft){
+      tell('请先保存或取消正在预览的调整，再校正人物配对。',true);return;
+    }
+    const next=await mutate('pairPerson',{id:photo.id,revision:doc.revision,bodyIndex,faceIndex});
+    const active=next?.people?.find(p=>p.bodyIndex===bodyIndex);
+    if(next&&active)subjects.focus(next,active.index);
+  }
   async function autoBody(personIndex:number){
     const current=stateRef.current, doc=current?.document;
     if(!current||!doc||busyRef.current)return;
@@ -564,7 +643,20 @@ function App() {
     const label=count===pending.groups.length?pending.label:pending.label.slice(0,210)+'（已选 '+count+'/'+pending.groups.length+' 项）';
     const args:Args={id:pending.id,revision:pending.revision,values:selectedProposal,label,source:'ai',requestId:pending.requestId};
     if(pending.scope && pending.scope!=='all')args.module=pending.scope;
-    if(await mutate('commit',args)) {setPending(null);appendChat(doc.photoId,'assistant','已应用「'+label+'」。');}
+    const next=await mutate('commit',args);
+    const saved=next?.document;
+    if(saved&&saved.photoId===doc.photoId) {
+      setPending(null);
+      const changes:ChangeLink[]=[];
+      for(const key of Object.keys(selectedProposal)){
+        const c=next?.controls.find(control=>control.key===key);
+        if(!c||saved.parameters[key]===doc.parameters[key]||!Number.isFinite(saved.parameters[key]))continue;
+        const scope=key.startsWith('portrait_p')?'face':c.group==='人体美型'?'body':key.startsWith('local_')||key.startsWith('segment_')?'details':'manual';
+        changes.push({key,label:c.label,before:doc.parameters[key]??c.initial,after:saved.parameters[key],scope,anchors:changeContext(saved.parameters,scope)});
+      }
+      const skipped=Object.keys(pending.values).filter(k=>!Object.hasOwn(selectedProposal,k)).map(k=>next?.controls.find(c=>c.key===k)?.label||k);
+      appendChat(doc.photoId,'assistant','已应用「'+label+'」。'+(skipped.length?'未勾选，跳过 '+skipped.join('、')+'。':''),changes);
+    }
   }
   async function confirmPreset(){
     const proposal=pending, current=stateRef.current?.document, name=proposedName.trim();
@@ -668,7 +760,7 @@ function App() {
     window.addEventListener('keydown',down); window.addEventListener('keyup',up); window.addEventListener('blur',blur);
     return ()=>{window.removeEventListener('keydown',down); window.removeEventListener('keyup',up); window.removeEventListener('blur',blur);};
   });
-  const selectFilter=(f:LibraryFilter)=>{setFilter(f); setQuery(''); setMode('library');};
+  const selectFilter=(f:LibraryFilter)=>{setFilter(f); if(f.kind==='all')setQuery(''); setMode('library');};
   const [photoIndex, photoCount]=[visible.findIndex(p=>p.id===photo?.id),visible.length];
   const zoomChange=useCallback((v:number)=>{
     setZoom(v);
@@ -687,6 +779,15 @@ function App() {
   const title=mode==='library'?'照片管理': photo?.name || '照片工作区';
   function manualPatch(control:Control,value:number,linked:boolean):Values{
     const patch:Values={[control.key]:value};
+    if(facePerson&&doc&&faceMode&&control.key.startsWith('portrait_p'+(facePerson.index+1)+'_')){
+      const suffix=control.key.replace(/^portrait_p\d+_/,'');
+      for(const peer of eligiblePeers){
+        if(!peer.face||!linkedIndices.includes(peer.face.index))continue;
+        const key='portrait_p'+(peer.face.index+1)+'_'+suffix;
+        if(peer.face.available.includes(key)&&!doc.locks.includes(key))patch[key]=value;
+      }
+      return patch;
+    }
     if(!linked||!segment.linked||!canLink||!doc||!segmentKeys.includes(control.key))return patch;
     const other=editableControls.find(c=>segmentKeys.includes(c.key)&&c.key!==control.key);
     if(other)patch[other.key]=quantize(doc.parameters[other.key]+value-doc.parameters[control.key],other);
@@ -697,45 +798,47 @@ function App() {
     openFaceLight={inspector==='manual'&&state?.portraitLandmarks&&photo?()=>{
       abandonTransient();setCompare(false);setPeek(false);setFaceSearchPhoto(photo.id);local.setSection('face');showInspector('local');
     }:undefined}
-    draft={(c,v)=>draftMany(manualPatch(c,v,linked))} commit={(c,v)=>{const patch=manualPatch(c,v,linked);void commitMany(patch,Object.keys(patch).length>1?'联动前景与背景曝光':'调整'+c.label);}}
-    draftMany={draftMany} commitMany={(p,l)=>void commitMany(p,l)} importLut={capabilities.importLut===true?()=>void docAction('importLut'):undefined} cancel={()=>setDraft(undefined)} more={setParam}/>;
+    draft={(c,v)=>draftMany(manualPatch(c,v,linked))} commit={(c,v)=>{const patch=manualPatch(c,v,linked);void commitMany(patch,Object.keys(patch).length>1?(c.key.startsWith('portrait_p')?'联动 '+Object.keys(patch).length+' 人 · '+c.label:'联动前景与背景曝光'):'调整'+c.label);}}
+    draftMany={draftMany} commitMany={(p,l)=>void commitMany(p,l)} importLut={capabilities.importLut===true?lutInputSpace=>void docAction('importLut',{lutInputSpace}):undefined} cancel={()=>setDraft(undefined)} more={setParam}/>;
   let editorOverlay:React.ReactNode;
   if(rightOpen&&photo&&local.bypassSlot===undefined){
     if(areaTool&&areaLocating)editorOverlay=<AreaOverlay tool={areaTool} editor={areaEditor} busy={working} w={photo.width} h={photo.height} faces={privacyFaces}/>;
     else if(search.active)editorOverlay=<PersonSearchOverlay/>;
     else if(inspector==='local'&&faceMode&&state?.portraitLandmarks){
-      if(showFaceBoxes)editorOverlay=<PeopleBoxes view="face" disabled={working} passive={!!adjustment}/>;
+      editorOverlay=<>{boxesVisible&&<PeopleBoxes view="face" disabled={working} passive={!!adjustment}/>}
+        {checkingPupils&&original.ready&&facePerson?.imagePupils&&<PupilMarkers points={facePerson.imagePupils}/>}</>;
     }else if(inspector==='body'&&showPersonBoxes)editorOverlay=<PeopleBoxes view="body" disabled={working} passive={!!adjustment}/>;
     else if(inspector==='ai')editorOverlay=<>{personProposal&&showImpact&&doc&&<PeopleImpact id={photo.id} revision={doc.revision} edge={renderEdge}
       space={frameView} clipping={clipping} preview={edited.ready?edited.image:null}/>}<PeopleBoxes view="ai" disabled={working} passive={!!adjustment}/></>;
     else if(inspector==='local'){
       if(segmentMode)editorOverlay=<SegmentOverlay editor={segment} busy={working}/>;
       else if(!(healView&&local.healPreview)&&(canBrush||canFace))editorOverlay=<>
-        <LocalOverlay local={local} photo={photo} busy={working} faceMode={faceMode} originalHeal={healView}/>
+        <LocalOverlay sampling={finishKind==='matureSkin'&&(previewValues?.[finishPrefix+'skinpick']??doc?.parameters[finishPrefix+'skinpick']??0)>0} local={local} photo={photo} busy={working} faceMode={faceMode} originalHeal={healView}/>
         {lightTool&&!local.gradient&&!local.range&&<PeopleBoxes view="mask" disabled passive/>}
       </>;
     }
   }
+  const portraitView=inspector==='local'&&faceMode;
   return <PeopleContext.Provider value={subjects}><PersonSearchContext.Provider value={search}><div className="studio-root" data-language-ready={state?true:undefined}>
     <header className="app-header">
-      <div className="brand"><span className="brand-mark"><Mark/></span><span>AI<span className="brand-photo">Photo</span>Studio</span></div>
+      <div className="brand"><span className="brand-mark"><Mark/></span><span className="brand-name">AI<span className="brand-photo">Photo</span>Studio</span></div>
       <nav className="main-nav" aria-label="工作区模式">
         <button className={mode==='library'?'active':''} onClick={()=>setMode('library')}><Icon name="grid" size={15}/>图库</button>
         <button className={mode==='editor'&&(inspector==='manual'||inspector==='history')?'active':''} onClick={()=>showInspector('manual')}><Icon name="sliders" size={15}/>调色</button>
-        {canFace&&<button className={mode==='editor'&&inspector==='local'&&faceMode?'active':''} onClick={()=>{abandonTransient();setCompare(false);local.setSection('face');showInspector('local');}}><Icon name="target" size={15}/>人像</button>}
-        {capabilities.body===true&&<button className={mode==='editor'&&inspector==='body'?'active':''} onClick={()=>{abandonTransient();setCompare(false);showInspector('body');}}><Icon name="target" size={15}/>人体美型</button>}
+        {canFace&&<button className={mode==='editor'&&inspector==='local'&&faceMode?'active':''} onClick={()=>{abandonTransient();setCompare(false);local.setSection('face');showInspector('local');}}><Icon name="portrait" size={18}/>人像</button>}
+        {capabilities.body===true&&<button className={mode==='editor'&&inspector==='body'?'active':''} onClick={()=>{abandonTransient();setCompare(false);showInspector('body');}}><Icon name="body" size={17}/>人体美型</button>}
         {canBrush&&<button title="画蒙版，调局部光影" className={mode==='editor'&&inspector==='local'&&lightTool?'active':''} onClick={()=>{abandonTransient();setCompare(false);setPeek(false);local.setSection('brush');local.setTool('paint');local.setVisible(true);showInspector('local');}}><Icon name="brush" size={15}/>蒙版</button>}
-        {canBrush&&<button className={mode==='editor'&&inspector==='local'&&region==='brush'&&local.tool==='warp'?'active':''} onClick={()=>{abandonTransient();setCompare(false);local.setSection('brush');local.setTool('warp');showInspector('local');}}><Icon name="brush" size={15}/>液化</button>}
+        {canBrush&&<button className={mode==='editor'&&inspector==='local'&&region==='brush'&&local.tool==='warp'?'active':''} onClick={()=>{abandonTransient();setCompare(false);local.setSection('brush');local.setTool('warp');showInspector('local');}}><Icon name="warp" size={16}/>液化</button>}
         <button className={mode==='editor'&&inspector==='ai'?'active':''} onClick={()=>showInspector('ai')}><Icon name="sparkle" size={15}/>AI 助手</button>
       </nav>
       <div className="top-actions"><IconButton icon="settings" label="设置" disabled={!state||working} onClick={()=>setLanguageDialog('settings')}/><button className="top-batch" disabled={!visible.length || working} onClick={()=>setDialog('batch')}><Icon name="stack" size={15}/>批量处理</button>
         <span className="top-separator"/><button className="secondary small" disabled={!photo||working} onClick={()=>void copyFinal()}>复制成图</button>
         <button className="primary export-top" disabled={!photo || working} onClick={()=>void doExport()}><Icon name="export" size={15}/>导出照片</button></div>
     </header>
-    <div className={'workspace '+(!leftOpen?'left-hidden ':'')+(!rightOpen||mode==='library'?'right-hidden':'')}>
+    <div data-welcome={mode==='editor'&&inspector==='manual'&&!photo&&!catalog.length&&!!state} className={'workspace '+(!leftOpen?'left-hidden ':'')+(!rightOpen||mode==='library'?'right-hidden':'')}>
       {leftOpen&&<Sidebar state={state} filter={filter} onFilter={selectFilter} busy={working} files={()=>void addPhotos('importFiles')} folder={()=>void addPhotos('importFolder')} sample={()=>void addPhotos('sample')}
         swatchPhoto={mode==='editor'?photo:null} swatchesReady={edited.ready&&!working&&!dialog&&!privacyReview&&!areaTool&&!previewValues&&!frameEditing&&!local.dirty&&!localGradient&&!neutralPick&&!picking&&!compare&&!peek}
-        chosen={chosen} togglePreset={togglePreset} savePreset={()=>setDialog('preset')} manageProjects={()=>setDialog('projects')} close={()=>setLeftOpen(false)}/>}
+        chosen={chosen} presetBlocked={!!areaTool} togglePreset={togglePreset} savePreset={()=>setDialog('preset')} manageProjects={()=>setDialog('projects')} close={()=>setLeftOpen(false)}/>}
       <main className="center" data-paper={photo&&(cutout||mayHaveAlpha(photo.name))?paperView:'canvas'}>
         <div className="document-bar">
           {!leftOpen&&<IconButton icon="collapseL" label="展开左侧面板" onClick={()=>setLeftOpen(true)}/>}
@@ -756,7 +859,9 @@ function App() {
           criteria={criteria} changeCriteria={setCriteria} tools={state?.libraryTools&&<div className="button-line">
             <button className="secondary small" disabled={working} onClick={()=>void addPhotos('pasteImage')}>粘贴照片</button>
             <button className="secondary small" disabled={working} onClick={()=>setDialog('draftList')}>未完成草稿</button>
-            <button className="secondary small" disabled={working||visible.length<2} onClick={()=>setDialog('collage')}>分享拼图</button>
+            {personalEditing&&<button className="secondary small" disabled={working||!visible.length} onClick={()=>setDialog('portraitQueue')}>人像复查</button>}
+            {personalEditing&&<button className="secondary small" disabled={working||!visible.length} onClick={()=>setDialog('outputs')}>待重导</button>}
+            <button className="secondary small" disabled={working||visible.length<(personalEditing?1:2)} onClick={()=>setDialog('collage')}>分享拼图</button>
             <button className="secondary small" disabled={working||visible.length<2} onClick={()=>setDialog('copies')}>查找同画面副本</button>
             <button className="secondary small" disabled={working} onClick={()=>setDialog('libraryStorage')}>图库与空间</button></div>} review={capabilities.setReview===true?()=>setDialog('sets'):undefined}
           key={relinkGeneration} relink={capabilities.relinkOriginals===true?()=>setDialog('relink'):undefined}
@@ -802,27 +907,28 @@ function App() {
             <Filmstrip photos={visible} selected={state?.selectedId||null} choose={p=>void select(p)} files={()=>void addPhotos('importFiles')} busy={working} open={stripOpen} toggle={()=>setStripOpen(v=>!v)}/>
           </>}
       </main>
-      {mode==='editor' && rightOpen && <aside className="inspector" aria-label="照片编辑面板">
-        <div className="panel-title"><span>编辑面板</span>{doc&&<button type="button" className="adjusted-toggle" aria-pressed={showAdjusted}
+      {mode==='editor' && rightOpen && <aside className="inspector" data-section={inspector==='local'?region:inspector} aria-label="照片编辑面板">
+        <div className="panel-title"><span>{inspector==='local'&&faceMode?'人像精修':inspector==='body'?'人体美型':'编辑面板'}</span>{doc&&<button type="button" className="adjusted-toggle" aria-pressed={showAdjusted}
           onClick={()=>setAdjustedPhoto(showAdjusted?'':doc.photoId)}><Icon name="sliders" size={12}/>只看已调整</button>}
+          {portraitView&&<IconButton label="历史" icon="history" onClick={()=>showInspector('history')}/>}
           <IconButton label="收起右侧面板" icon="collapseR" onClick={()=>setRightOpen(false)}/></div>
-        {state&&<PinnedTools disabled={!doc||working} open={locateAdjustment}/>}
-        <div className="inspector-tabs" aria-label="编辑工具"><button className={!showAdjusted&&inspector==='manual'?'active':''} onClick={()=>showInspector('manual')}><Icon name="sliders" size={14}/>参数</button>
+        {state&&!portraitView&&<PinnedTools disabled={!doc||working} open={locateAdjustment}/>}
+        {!portraitView&&<div className="inspector-tabs" aria-label="编辑工具"><button className={!showAdjusted&&inspector==='manual'?'active':''} onClick={()=>showInspector('manual')}><Icon name="sliders" size={14}/>参数</button>
           <button className={!showAdjusted&&inspector==='ai'?'active':''} onClick={()=>showInspector('ai')}><Icon name="sparkle" size={14}/>AI 助手</button>
           {(canBrush||canFace||canSegment)&&<button className={!showAdjusted&&inspector==='local'?'active':''} onClick={()=>{showInspector('local');setCompare(false);setPeek(false);abandonTransient();}}><Icon name="brush" size={14}/>局部</button>}
-          <button className={!showAdjusted&&inspector==='history'?'active':''} onClick={()=>showInspector('history')}><Icon name="history" size={14}/>历史</button></div>
+          <button className={!showAdjusted&&inspector==='history'?'active':''} onClick={()=>showInspector('history')}><Icon name="history" size={14}/>历史</button></div>}
         {doc&&storedDrafts.recovered.filter(key=>key.startsWith(doc.photoId+'/')).map(key=>{
           const label=draftLabel(key.slice(doc.photoId.length+1));
-          return <div className="recovered-draft" key={key}><span>上次的{label}草稿</span>
+          return <div className="recovered-draft" key={key}><span>上次的{label}草稿 · 未应用</span>
             <button disabled={working} aria-label={'继续'+label+'草稿'} onClick={()=>handleRecovered(key,true)}>继续</button>
             <button disabled={working} aria-label={'放弃'+label+'草稿'} onClick={()=>handleRecovered(key,false)}>放弃</button></div>;
         })}
         {showAdjusted&&doc&&state&&<AdjustedPanel doc={doc} controls={state.controls} busy={working} open={locateAdjustment}/>}
         <div className="inspector-tool-content" hidden={showAdjusted}>
-        {((inspector==='local'&&faceMode)||inspector==='body')&&subjects.active&&<button className="secondary small" disabled={working} onClick={()=>openParamAction('person')}>只还原所选人物美颜</button>}
-        {areaTool?<div className="inspector-scroll"><AreaPanel tool={areaTool} editor={areaEditor} busy={working} close={()=>showInspector(areaTool==='privacy'?'manual':'body')} save={()=>void saveAreas()}
+        {inspector==='body'&&subjects.active&&<button className="secondary small" disabled={working} onClick={()=>openParamAction('person')}>只还原所选人物美颜</button>}
+        {areaTool?<div className="inspector-scroll"><AreaPanel w={photo?.width??0} h={photo?.height??0} tool={areaTool} editor={areaEditor} busy={working} close={closeArea} save={()=>void saveAreas()}
           faces={privacyFaces} detect={canFace?()=>void local.analyze():undefined} detecting={local.detecting} faceError={local.faceError}/></div>:inspector==='manual'?<>
-          <div className="inspector-scroll">{frameEditing&&frameDraft&&photo&&doc?<FramingPanel photo={photo} values={frameDraft} saved={doc.parameters} locks={doc.locks} preview={frameResult} busy={working} visit={currentVisit}
+          <div className="inspector-scroll">{frameEditing&&frameDraft&&photo&&doc?<FramingPanel frame={frameResult&&edited.ready&&!edited.error&&!clipping?edited.image:null} photo={photo} people={portraitPeople} face={facePerson} values={frameDraft} saved={doc.parameters} locks={doc.locks} preview={frameResult} busy={working} visit={currentVisit}
             tool={frameTool} incomplete={frameIncomplete} choose={tool=>{setFrameTool(tool);setFrameResult(false);}}
             change={crop.change} toggle={()=>setFrameResult(!frameResult)} cancel={()=>{crop.discard(doc.photoId);crop.setOpen(false);}} info={key=>setParam(state?.controls.find(c=>c.key===key)??null)}
             apply={async()=>{if(frameDelta&&await submitValues(frameDelta,'裁切与校正')){crop.discard(doc.photoId);crop.setOpen(false);setView('fit');}}}/>:
@@ -840,8 +946,10 @@ function App() {
             {subjects.visible.length>0&&<label><input type="checkbox" checked={showPersonBoxes}
               onChange={e=>setShowPersonBoxes(e.target.checked)}/>显示人物框</label>}
           </div>
-          {photo&&doc?<>{capabilities.areaTools===true&&<button className="frame-open" disabled={working} onClick={()=>openArea('guard')}><Icon name="lock" size={15}/>文字与直线保护<Icon name="right" size={13}/></button>}
-            <BodyPanel key={photo.id} photoId={photo.id} revision={doc.revision}
+          {photo&&doc?<>{capabilities.guardLines===true&&<button className="frame-open" disabled={working} onClick={()=>openArea('shoulders')}><Icon name="target" size={15}/>证件照上身校平<Icon name="right" size={13}/></button>}{capabilities.guardLines===true&&<button className="frame-open" disabled={working} onClick={()=>openArea('waist')}><Icon name="brush" size={15}/>手选可见衣缘<Icon name="right" size={13}/></button>}{capabilities.areaTools===true&&<button className="frame-open" disabled={working} onClick={()=>openArea('guard')}><Icon name="lock" size={15}/>文字与直线保护<Icon name="right" size={13}/></button>}
+            <BodyPanel key={photo.id} photoId={photo.id} revision={doc.revision} image={edited.portraitFrame}
+              onWaist={capabilities.guardLines===true?()=>openArea('waist'):undefined}
+              onGuard={capabilities.areaTools===true?()=>openArea('guard'):undefined}
             people={bodyPeople} selected={bodyPerson?.index} disabled={working} searching={!!search.active} onSaved={adoptBody} onAuto={autoBody}/>
             {adjustment?.scope==='人体美型'&&<ProposalReview body plan={adjustment} controls={activeControls} doc={doc} busy={working}
               previewReady={edited.ready&&!edited.error} toggleGroup={toggleProposalGroup} accept={()=>void acceptPlan()} cancel={cancelPlan}/>}
@@ -850,12 +958,19 @@ function App() {
           </>:<p className="local-hint">导入照片后，在这里识别并选择人物。</p>}
         </div>:
         inspector==='history'?<div className="inspector-scroll"><HistoryPanel doc={doc} busy={working} restore={index=>void docAction('restore',{index})}/></div>:inspector==='local'?<div className="inspector-scroll">
-          <LocalPanel local={local} photo={photo} people={bodyPeople} personScene={bodyScene} busy={working} canBrush={canBrush} canFace={canFace} canSegment={canSegment} warpedHeal={warpedHeal} previewReady={edited.ready&&!edited.error}
+          <LocalPanel development={personalEditing} lensInk={lensInk} featureLayer={featureLayer} local={local} photo={photo} people={bodyPeople} personScene={bodyScene} busy={working} canBrush={canBrush} canFace={canFace} canSegment={canSegment} warpedHeal={warpedHeal} previewReady={edited.ready&&!edited.error}
             replacingBackground={!!doc?.parameters[finishPrefix+'backgroundOutput']}
-            portraitPanel={state?.portraitLandmarks&&photo&&doc?<PortraitPanel key={photo.id} id={photo.id} revision={doc.revision}
+            portraitPanel={state?.portraitLandmarks&&photo&&doc?<PortraitPanel allowUndo={!!doc.canUndo} undoLast={()=>stepHistory(false)} openExport={()=>void doExport()} key={photo.id} id={photo.id} revision={doc.revision}
+              focus={inspectFace} restore={()=>openParamAction('person')} image={edited.portraitFrame}
+              redEye={canBrush?()=>{local.setSection('brush');local.setTool('redEye');}:undefined}
               people={portraitPeople} selected={facePerson?.index} disabled={working} searching={!!search.active} onSaved={adoptBody}
-              boxes={showFaceBoxes} showBoxes={setShowFaceBoxes}/>:undefined}
-            lightControls={parameters(activeControls.filter(c=>maskLightKeys.includes(c.key)),false,true)}
+              boxes={boxesVisible} showBoxes={enabled=>{setFocusedFace(undefined);setShowFaceBoxes(enabled);}} pupils={checkingPupils}
+              showPupils={facePerson?.imagePupils?.some(p=>p.length>0)?enabled=>{setPupilPhoto(enabled?photo.id:'');if(enabled){setCompare(false);setPeek(false);closePicking();}}:undefined}
+              openGuard={capabilities.areaTools?()=>openArea('faceGuard'):undefined}/>:undefined}
+            lightControls={<>
+              {personalEditing&&(finishKind==='backdrop'||finishKind==='fabric')&&<small className="dialog-note">压低反光前，只涂地面亮斑，避开白鞋、袜子和衣摆。</small>}
+              {parameters(activeControls.filter(c=>maskLightKeys.includes(c.key)).sort((a,b)=>lensInk||featureLayer?maskLightKeys.indexOf(a.key)-maskLightKeys.indexOf(b.key):0),false,true)}
+            </>}
             segment={<SegmentPanel editor={segment} enabled={!!doc&&!working} stored={segmentSaved} linkAvailable={canLink}
               onBackdrop={async(cutout)=>{const next=await docAction('maskManage',{operation:'add',kind:cutout?'segmentCutout':'segmentBackdrop',maskSlot:0});
                 if(next?.maskSlot){local.setSection('brush');local.chooseMask(next.maskSlot);local.setTool('paint');local.setVisible(false);}}}
@@ -864,6 +979,34 @@ function App() {
             onManage={async data=>{const next=await docAction('maskManage',data);return next?.maskSlot??null;}}
             onSave={()=>void local.save(async(id,revision,strokes,maskSlot)=>{const next=await mutate('localSave',{id,revision,strokes,maskSlot});return next?.document?.revision??null;})}
             onFace={index=>void local.selectFace(index,async(id,revision,index)=>{const next=await mutate('selectFace',{id,revision,index});return next?.document?.revision??null;})}>
+            {doc&&faceMode&&facePerson&&eligiblePeers.length>0&&<details className="local-section"><summary>多人联动</summary>
+              <p>将手动滑块值同时应用到勾选的人脸。每人锁定或不可用的部位会跳过。</p>
+              {eligiblePeers.map(peer=>{const index=peer.face!.index;
+                const prefix='portrait_p'+(facePerson.index+1)+'_',other='portrait_p'+(index+1)+'_';
+                const skipped={locked:[] as string[],unavailable:[] as string[]};
+                // Hidden rows on large group portraits need no lock or capability scan.
+                if(linkedIndices.includes(index)){
+                  const supported=new Set(peer.face!.available),locked=new Set(doc.locks);
+                  for(const c of faceControls){
+                    if(!c.key.startsWith(prefix))continue;
+                    const key=other+c.key.slice(prefix.length);
+                    if(!supported.has(key))skipped.unavailable.push(c.label);
+                    else if(locked.has(key))skipped.locked.push(c.label);
+                  }
+                }
+                return <div key={index}><label><input type="checkbox" disabled={working}
+                checked={linkedIndices.includes(index)} onChange={e=>{setDraft(undefined);setFaceLinks({scope:linkScope,indices:e.target.checked?
+                  [...linkedIndices,index]:linkedIndices.filter(i=>i!==index)});}}/>联动人物 {peer.index+1}</label>
+                {linkedIndices.includes(index)&&<div className="link-skip">
+                  {!!skipped.locked.length&&<p>已锁定，跳过 · {skipped.locked.join('、')}</p>}
+                  {!!skipped.unavailable.length&&<details><summary>不可用，跳过 {skipped.unavailable.length} 项</summary><p>{skipped.unavailable.join('、')}</p></details>}
+                  {!skipped.locked.length&&!skipped.unavailable.length&&<p>可联动当前全部可调项</p>}
+                </div>}</div>;})}</details>}
+            {faceMode&&!faceLightOnly&&doc&&facePerson&&facePerson.available.some(k=>k.endsWith('_acne_red'))&&
+              <PortraitPresets draft={draft} root={state!.dataRoot} undo={key=>void docAction('undoParam',{key})} key={doc.photoId+'/'+facePerson.index} doc={doc} person={facePerson} controls={regionalControls} busy={working}
+                preview={draftMany} cancel={v=>setDraft(current=>current===v?undefined:current)}
+                apply={(values,label)=>void commitMany(values,label)}
+                lock={(keys,locked)=>void docAction('portraitLocks',{keys,locked})}/>}
             {faceLightOnly?<section className="local-section"><b>只提亮选中的人脸</b>
               {facePerson?parameters(regionalControls.filter(c=>c.key==='portrait_p'+(facePerson.index+1)+'_light'),false,true):
                 <p>检测人脸后，点选要提亮的人。</p>}
@@ -874,7 +1017,15 @@ function App() {
           </LocalPanel></div>:
           <><PeopleChoices view="ai" disabled={working} manage/>
           {personProposal&&<label><input type="checkbox" checked={showImpact} onChange={e=>setShowImpact(e.target.checked)}/>标出实际改变的像素</label>}
-          <AiPanel controls={aiControls} doc={doc} chat={doc?(chat[doc.photoId]||[]):[]} pending={pending} generating={generating} busy={working} provider={sourceName}
+          <AiPanel locate={row=>{
+            if(!doc||row.anchors!==changeContext(doc.parameters,row.scope))return;
+            const p=subjects.all.find(person=>(row.scope==='face'?person.face:row.scope==='body'?person.body:undefined)?.available.includes(row.key));
+            locateAdjustment({key:row.key,panel:!p&&(row.scope==='face'||row.scope==='body')?'details':row.scope,person:p?.index});
+          }} restore={row=>{
+            if(!doc||working||pending||row.scope!=='face'||row.anchors!==changeContext(doc.parameters,'face')||doc.locks.includes(row.key)||
+              !facePerson?.available.includes(row.key)||doc.parameters[row.key]===row.after)return;
+            void commitMany({[row.key]:row.after},'回到对话中的'+row.label);
+          }} controls={aiControls} doc={doc} chat={doc?(chat[doc.photoId]||[]):[]} pending={pending} generating={generating} busy={working} provider={sourceName}
             previewReady={edited.ready&&!edited.error} toggleGroup={toggleProposalGroup}
            configure={capabilities.providerSettings===true?()=>void configure():undefined} send={(text,scope)=>void plan(text,scope)} accept={()=>void acceptPlan()} cancel={cancelPlan}
            presetName={proposedName} setPresetName={setProposedName} duplicatePreset={duplicateName} confirmPreset={()=>void confirmPreset()}/></>}
@@ -909,12 +1060,27 @@ function App() {
       if(id!==stateRef.current?.selectedId&&!await mutate('select',{id},'正在打开照片'))return;
       setDialog(null);setMode('editor');setResumeDraft(key);
     }}/>}
-    {dialog==='versions'&&state&&photo&&<PhotoVersions photo={photo} photos={state.catalog} busy={working} close={()=>setDialog(null)} select={p=>{setDialog(null);void select(p);}} save={async(name,rename)=>{
+    {dialog==='versions'&&state&&photo&&<PhotoVersions photo={photo} photos={state.catalog} busy={working}
+      options={{controls:state.controls,locks:doc?.locks??[],busy:working||!!draft||!!pending||!!chosen.length||!!local.dirty||crop.hasDraft,
+        restore:async(from,keys)=>{
+          const current=stateRef.current?.document;
+          if(!current||current.photoId!==photo.id||current.revision!==doc?.revision||busyRef.current)return;
+          if(!checkPrivacyDrafts([photo.id])||storedDrafts.unsaved())return;
+          if(await docAction('restoreVersionSettings',{keys,from:from.id,fromRevision:from.revision??0,requestId:requestId()}))setDialog(null);
+        }}} close={()=>setDialog(null)} select={p=>{setDialog(null);void select(p);}} save={async(name,rename)=>{
       if(!rename&&(!checkPrivacyDrafts([photo.id])||storedDrafts.unsaved()))return false;
       const next=await docAction(rename?'renameVersion':'createVersion',{name});
       if(next){setDialog(null);setMode('editor');}return !!next;
     }}/>}
     {dialog==='libraryStorage'&&state&&<LibraryStorage state={state} close={()=>setDialog(null)}/>}
+    {dialog==='portraitQueue'&&<PortraitQueue photos={visible} close={()=>setDialog(null)} choose={async(p,index,anchor)=>{
+      if(busyRef.current)return;
+      setDialog(null);await subjects.settled();
+      if(p.id!==stateRef.current?.selectedId&&!await mutate('select',{id:p.id},'正在打开照片'))return;
+      abandonTransient();setCompare(false);local.setSection('face');showInspector('local');
+      if(index!==undefined&&anchor)requestJump({id:p.id,index,anchor});
+    }}/>}
+    {dialog==='outputs'&&<OutputReview photos={visible} close={()=>setDialog(null)} choose={p=>{setDialog(null);void select(p);}}/>}
     {dialog==='copies'&&<CopyCompare photos={visible} initial={state?.selectedId??null} close={()=>setDialog(null)} choose={p=>{setDialog(null);void select(p);}}/>}
     {capabilities.capture===true&&<CaptureIntake open={dialog==='capture'} close={()=>setDialog(null)} adopt={adopt} watching={setWatchingCapture}/>}
     {dialog==='sets'&&<SetReviewDialog photos={baseVisible} initialScope={gridExposure.scope} selected={state?.selectedId||null} close={()=>setDialog(null)} saved={adopt}/>}
@@ -958,6 +1124,9 @@ function App() {
       <dt>文件名</dt><dd translate="no">{photo.name}</dd><dt>格式</dt><dd>{formatOf(photo)}</dd><dt>尺寸</dt><dd>{photo.width} × {photo.height} 像素</dd>
       {photoMetadata(photo).map(([k,v])=><React.Fragment key={k}><dt>{k}</dt><dd>{v}</dd></React.Fragment>)}
       <InputGamut key={photo.id} photo={photo}/>
+      {personalEditing&&doc&&photo.format==='HEIC'&&String(photo.displayRendering).includes('HDR')&&
+        <GainPreview key={photo.id+'@'+doc.revision} id={photo.id} revision={doc.revision}/>}
+      {personalEditing&&doc&&<ColorProof key={photo.id+'@proof'+doc.revision} id={photo.id} revision={doc.revision}/>}
       {doc&&photo.format==='CR3'&&photo.referenceSampleId===4611&&photo.frameCount===2&&<><dt><label htmlFor="raw-track">RAW 感光轨</label></dt>
         <dd><select id="raw-track" data-focus={currentVisit?.key==='raw_frame'?true:undefined} value={doc.parameters.raw_frame??0} disabled={!!busy||local.dirty||!!local.gradient||!!local.range||!!frameDraft||doc.locks.includes('raw_frame')}
           onChange={event=>void submitValues({raw_frame:Number(event.target.value)},'选择 RAW 感光轨')}>
@@ -968,7 +1137,7 @@ function App() {
     {dialog==='copyShare'&&photo&&doc&&<CopyReview key={photo.id+'@'+doc.revision} id={photo.id} revision={doc.revision} width={committedFrame.width} height={committedFrame.height} framed={committedFrame.active} busy={!!busy} close={()=>setDialog(null)} copy={()=>void copyFinal(true)}/>}
     {dialog==='annotations'&&photo&&doc&&<AnnotationEditor key={photo.id+'@'+doc.revision} id={photo.id} revision={doc.revision} busy={!!busy} close={()=>setDialog(null)}
       save={async annotations=>!!await mutate('saveAnnotations',{id:photo.id,revision:doc.revision,annotations})}/>}
-    {dialog==='collage'&&<CollageDialog photos={visible} close={()=>setDialog(null)}/>}
+    {dialog==='collage'&&<CollageDialog development={personalEditing} photos={visible} close={()=>setDialog(null)}/>}
     {dialog==='exportSettings'&&photo&&doc&&<ExportDialog key={photo.id+'@'+doc.revision} id={photo.id} revision={doc.revision} name={photo.name} cutout={cutout} framed={committedFrame.active} width={committedFrame.width} height={committedFrame.height} busy={!!busy} close={()=>setDialog(null)} write={options=>doExport(undefined,true,options)}/>}
     {dialog==='exportResult'&&result&&<Modal title={result.cancelled?'已停止批量导出':result.errors?.length?'导出结果':'已导出照片'} close={()=>setDialog(null)}>
       <p className="dialog-note">已写入 {result.count} 个文件。</p><div className="output-paths">{(result.paths||[]).map((p,i)=><div key={p}>{p}{result.files?.[i]&&

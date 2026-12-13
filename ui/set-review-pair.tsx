@@ -36,7 +36,7 @@ export function ComparisonPicker({anchor,photos,groups,initial,compare,close}:{
     <button className="secondary small" disabled={!added.length&&!other}
       onClick={()=>compare([anchor.id,...(added.length?added:other?[other.id]:[])])}>
       {added.length?'查看手选组 · '+(added.length+1)+' 张':'并排比较这两张'}</button>
-    {added.length>0&&<small>手选组保留到关闭审片窗口。</small>}
+    {added.length>0&&<small>先并排检查，再选择保存分组。未保存的手选组仅本次有效。</small>}
     <button className="text-button" onClick={close}>收起</button>
   </div>;
 }

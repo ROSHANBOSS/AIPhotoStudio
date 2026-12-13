@@ -110,7 +110,7 @@ export function AdjustedPanel({doc,controls,busy,open}:{doc:PhotoDocument;contro
         if(key.endsWith('_backgroundOutput'))value=n===1?'透明':'#'+(n-2).toString(16).padStart(6,'0').toUpperCase();
         if(key.endsWith('_strength'))value=n+'%';
         scope=mask?.name??(maskInfo?'原蒙版 '+(slot+1)+' · 无法定位':'正在读取蒙版…');
-        if(key.endsWith('_finish')&&mask)label=mask.kind==='skin'?'协调脸颈与手臂肤色':mask.kind==='backdrop'?'淡化背景布折痕':'淡化衣褶';
+        if(key.endsWith('_finish')&&mask)label=mask.kind==='browFiber'?'补眉浓度':mask.kind==='enamel'?'牙釉质提亮去黄':mask.kind==='matureSkin'?'保留肌理减淡细纹':mask.kind==='skin'?'协调脸颈与手臂肤色':mask.kind==='backdrop'?'淡化背景布折痕':'淡化衣褶';
         target={key,panel:mask&&(key!=='local_smooth'||maskInfo?.hasPrimaryStrokes)?'mask':'details',slot,title:scope+' · '+label};
       }
       return <li key={key}><button type="button" disabled={busy||key.startsWith('local_')&&!maskInfo} data-adjusted-key={key} onClick={()=>open(target)}>

@@ -14,6 +14,9 @@ namespace AIPhotoStudio
         private readonly double[,] grades = new double[3, 4];
         private readonly double[,] calibration = new double[3, 3];
         private readonly double[][] curves = new double[4][];
+#if !STABLE
+        private readonly double hazeHeadroom;
+#endif
         private readonly double saturation, vibrance, contrast, highlights, shadows, whites, blacks, haze;
         private readonly double[] tone;
         private readonly ImagingCube cube;
@@ -61,6 +64,11 @@ namespace AIPhotoStudio
             whites = Pct("whites");
             blacks = Pct("blacks");
             haze = Pct("dehaze");
+#if !STABLE
+            // Exposure is applied in linear RGB before haze. Give it a smooth
+            // shoulder only when the two adjustments compete for headroom.
+            hazeHeadroom=.21*Ramp(0,.36,haze)*Ramp(0,.52,Get("exposure"));
+#endif
             if (contrast != 1 || highlights != 0 || shadows != 0 || whites != 0 || blacks != 0 || haze != 0)
             {
                 tone = new double[32769];
@@ -108,9 +116,11 @@ namespace AIPhotoStudio
             {
                 string prefix = "curve_" + Imaging.Channels[i] + "_";
                 double low = Pct(prefix + "25"), mid = Pct(prefix + "50"), high = Pct(prefix + "75");
-                if (low == 0 && mid == 0 && high == 0) continue;
-                curves[i] = BuildCurve(low, mid, high);
-                curvesAdjust = true;
+                if (low != 0 || mid != 0 || high != 0) curves[i] = BuildCurve(low, mid, high);
+#if !STABLE
+                curves[i]=WithKnots(Imaging.Channels[i],curves[i]);
+#endif
+                if(curves[i]!=null)curvesAdjust = true;
             }
             if(beforeHsl)
             {
@@ -203,13 +213,69 @@ namespace AIPhotoStudio
             double level = ToEncoded(y);
             double ev = shadows * (1 - Ramp(.08, .68, level)) + highlights * Ramp(.38, .94, level) * 1.12 +
                 whites * Ramp(.62, 1.02, level) * .78;
+#if !STABLE
+            // Two steep negative ramps can reverse the order of neighbouring
+            // light values. Only ease the shared part of the two reductions.
+            if (highlights < 0 && whites < 0 && highlights * whites > .40)
+                ev += .75 * (highlights * whites - .40) * Ramp(.38, .94, level) * Ramp(.62, 1.02, level);
+#endif
             double shaped = ToEncoded(y * Math.Pow(2, ev));
             shaped = (shaped - .46) * contrast + .46;
             shaped += .16 * blacks * (1 - Ramp(0, .57, shaped));
-            shaped = (shaped - .065 * haze) * (1 + .22 * haze);
+#if !STABLE
+            if (haze > 0)
+            {
+                // Conserve black and white endpoints. Keep contrast gain at
+                // midtones and smoothly release the toes and shoulders.
+                double low = Bound(shaped / .21), high = Bound((1 - shaped) / .42);
+                double lift = (shaped - .065 * haze) * (1 + .22 * haze) - shaped;
+                shaped += lift * low * (2 - low) * high * (2 - high);
+            }
+            else
+#endif
+            { shaped = (shaped - .065 * haze) * (1 + .22 * haze); }
             return ToLinear(Math.Max(0, shaped));
         }
 
+#if !STABLE
+        // Evaluate the optional point curve after the traditional fixed controls of
+        // this channel. With no active points the legacy table is returned untouched.
+        private double[] WithKnots(string channel,double[] legacy)
+        {
+            var x=new double[7];var y=new double[7];int last=0;
+            for(int slot=1;slot<=5;slot++){
+                string key="knot_"+channel+"_"+slot;
+                double u=Get(key+"_x");
+                if(u<=0||u>=255)continue;
+                int j=1;
+                while(j<=last&&x[j]<u)j++;
+                if(j<=last&&x[j]==u)continue; // Earlier slot wins in a conflicting imported patch.
+                for(int k=last;k>=j;k--){x[k+1]=x[k];y[k+1]=y[k];}
+                x[j]=u;y[j]=Get(key+"_y");last++;
+            }
+            if(last==0)return legacy;
+            x[++last]=255;y[last]=255;
+            var slope=new double[7];
+            for(int j=0;j<=last;j++){
+                if(j==0)slope[j]=y[1]/x[1];
+                else if(j==last)slope[j]=(255-y[j-1])/(255-x[j-1]);
+                else {
+                    double a=(y[j]-y[j-1])/(x[j]-x[j-1]),b=(y[j+1]-y[j])/(x[j+1]-x[j]);
+                    slope[j]=a*b<=0?0:2*a*b/(a+b);
+                }
+            }
+            var result=new double[4097];
+            for(int i=0;i<=4096;i++){
+                double u=255*(legacy==null?i/4096.0:legacy[i]);
+                int j=0;
+                while(j+1<last&&x[j+1]<u)j++;
+                double h=x[j+1]-x[j],t=(u-x[j])/h,t2=t*t,t3=t2*t;
+                result[i]=Bound(((2*t3-3*t2+1)*y[j]+(t3-2*t2+t)*h*slope[j]+
+                    (-2*t3+3*t2)*y[j+1]+(t3-t2)*h*slope[j+1])/255);
+            }
+            return result;
+        }
+#endif
         private static double[] BuildCurve(double low, double mid, double high)
         {
             double[] points = { 0, .25 + low * .235, .5 + mid * .235, .75 + high * .235, 1 };
@@ -285,6 +351,13 @@ namespace AIPhotoStudio
             double satOffset = bands[left, 1] + (bands[right, 1] - bands[left, 1]) * t;
             double lumOffset = bands[left, 2] + (bands[right, 2] - bands[left, 2]) * t;
             if (hueOffset == 0 && satOffset == 0 && lumOffset == 0) return;
+#if !STABLE
+            // A one-code variation beside pure black or white may have 100%
+            // HSL saturation. Only gate luminance, where this would amplify
+            // noise. Hue, saturation and the sampling weights stay compatible.
+            if (lumOffset != 0)
+                lumOffset *= Ramp(1.0/255,34.0/255,Math.Max(r,Math.Max(g,b))-Math.Min(r,Math.Min(g,b)));
+#endif
             light += lumOffset * influence * (lumOffset > 0 ? 1 - light : light) * .48;
             sat = Bound(sat + satOffset * influence * (satOffset > 0 ? 1 - sat : sat));
             HslToRgb(h + hueOffset * influence, sat, light, out r, out g, out b);
@@ -306,7 +379,42 @@ namespace AIPhotoStudio
                         double y = Luma(r, g, b), target = y <= 1 ? Lookup(tone, y) : ToneAt(y);
                         double scale = (target + .002) / (y + .002);
                         double bias = target - scale * y;
+#if !STABLE
+                        if (haze > 0)
+                        {
+                            double strength = Math.Min(1, haze * 4);
+                            if (bias < 0 && y > 0)
+                            {
+                                // Preserve a faint colour channel when darkening.
+                                bias *= 1 - strength;
+                                scale = (target - bias) / y;
+                            }
+                            else if (scale > 1)
+                            {
+                                double peak = Math.Max(r, Math.Max(g, b)), room = 1 - peak;
+                                double lift = (scale - 1) * peak + bias, extra = lift - .65 * room;
+                                if (room >= 0 && extra > 0 && lift > 0)
+                                {
+                                    double weight = 1 - strength * extra * extra / (lift * (extra + .35 * room));
+                                    scale = 1 + (scale - 1) * weight;
+                                    bias *= weight;
+                                }
+                            }
+                        }
+#endif
                         r = r * scale + bias; g = g * scale + bias; b = b * scale + bias;
+#if !STABLE
+                        if(hazeHeadroom>0){
+                            double top=Math.Max(r,Math.Max(g,b));
+                            double excess=top-1+hazeHeadroom;
+                            if(excess>0){
+                                // Limit all channels together; independent clipping
+                                // would change skin hue along the red shoulder.
+                                double ratio=1-excess*excess/((excess+hazeHeadroom)*top);
+                                r*=ratio;g*=ratio;b*=ratio;
+                            }
+                        }
+#endif
                     }
                     r = EncodeBounded(r); g = EncodeBounded(g); b = EncodeBounded(b);
                 }

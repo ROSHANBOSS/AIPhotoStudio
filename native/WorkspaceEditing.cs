@@ -61,6 +61,7 @@ namespace AIPhotoStudio
                         case "removePhoto": case "restorePhoto":
                             SetLibraryMembership(method, args); break;
                         case "setPhotoNote": SetPhotoNote(args); break;
+                        case "restoreVersionSettings": RestoreVersionSettings(args); break;
                         case "createVersion": case "renameVersion": EditVersion(method,args); break;
                         case "favorite":
                             Fields(args, "id", "value");
@@ -96,6 +97,8 @@ namespace AIPhotoStudio
                             ChangeOne(method, Editable(args), args); break;
                         case "lock":
                             Fields(args, "id", "revision", "key", "locked"); ChangeLock(Editable(args), args); break;
+                        case "portraitLocks":
+                            Fields(args,"id","revision","keys","locked"); ChangePortraitLocks(Editable(args),args); break;
                         case "copyRecipe":
                             Fields(args, "id", "revision", "fromId");
                             State to = Editable(args);
@@ -212,6 +215,7 @@ namespace AIPhotoStudio
                 if (n < spec.min || n > spec.max) throw new ArgumentOutOfRangeException(p.Key, "调整值超出允许范围。");
                 if((p.Key=="frame_mirror"||LocalEdits.LayerOutputKey(p.Key))&&n!=Math.Truncate(n))throw new ArgumentException("镜像、整层强度与背景选项必须使用整数。");
                 if(PortraitControls.Bound(p.Key)&&n!=Math.Truncate(n))throw new ArgumentException("人脸调整和资源指纹需要整数。");
+                if(V40Control(p.Key)&&n!=Math.Truncate(n))throw new ArgumentException("自由点坐标必须为整数。");
                 if(p.Key==CameraRawModes.FrameKey&&n!=Math.Truncate(n))throw new ArgumentException("感光轨编号必须为整数。");
                 if((p.Key=="frame_turn" || p.Key=="frame_ratio") && n!=Math.Truncate(n))throw new ArgumentException("旋转方向和裁切比例必须使用整数编号。");
                 if ((spec.group == "LUT 资源" || spec.group=="局部资源" || spec.group=="分区资源" || spec.group=="人体资源") && Math.Truncate(n) != n) throw new ArgumentException("资源指纹必须为整数。");
@@ -480,6 +484,21 @@ namespace AIPhotoStudio
             HashSet<string> locks = new HashSet<string>(s.Locks, StringComparer.Ordinal);
             if (locked) locks.Add(key); else locks.Remove(key);
             Append(s, s.Values, locks, (locked ? "锁定" : "解锁") + spec.label, "manual", "lock");
+        }
+        private void ChangePortraitLocks(State state,Dictionary<string,object> args)
+        {
+            var selected=Keys(Arg(args,"keys"));
+            int[] faces=selected.Select(PortraitControls.Index).Distinct().ToArray();
+            if(faces.Length!=1||faces[0]<0)throw new ArgumentException("请选中同一个人的可编辑部位。");
+            bool locked=BoolArg(args,"locked");
+            if(locked){
+                var person=PortraitAssets.Describe(state.Values).FirstOrDefault(p=>p.index==faces[0]);
+                if(person==null||selected.Except(person.available).Any())throw new InvalidOperationException("部分部位无法可靠定位。");
+            }
+            var locks=new HashSet<string>(state.Locks,StringComparer.Ordinal);
+            if(locked)locks.UnionWith(selected);else locks.ExceptWith(selected);
+            if(!locks.SetEquals(state.Locks))
+                Append(state,state.Values,locks,(locked?"锁定":"解锁")+"人脸 "+(faces[0]+1)+" 的所选部位","manual","portraitLock");
         }
 
         private void ChangeOne(string method, State s, Dictionary<string, object> a)

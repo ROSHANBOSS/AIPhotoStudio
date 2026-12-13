@@ -226,11 +226,17 @@ namespace AIPhotoStudio
 
         internal static ImagingInput Read(Stream stream, string kind)
         {
+            return Read(stream,kind,s=>BitmapDecoder.Create(s, BitmapCreateOptions.PreservePixelFormat | BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None));
+        }
+
+        // Keep system codec failures testable without changing Windows codec registrations.
+        internal static ImagingInput Read(Stream stream, string kind, Func<Stream,BitmapDecoder> open)
+        {
             int hint = ValidateHeader(stream, kind);
             BitmapDecoder decoder;
             try
             {
-                decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.PreservePixelFormat | BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None);
+                decoder = open(stream);
             }
             catch (Exception ex)
             {

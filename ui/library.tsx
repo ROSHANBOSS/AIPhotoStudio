@@ -7,16 +7,39 @@ import {Thumb} from './preview';
 import {useGridReview} from './set-review';
 import {GridExposureLabel,GridExposureSelect,useGridExposure} from './set-review-grid';
 import {markLabels} from './set-review-data';
-import {LibraryCriteria, LibraryCriteriaControls} from './library-filters';
+import {LibraryCriteria, LibraryCriteriaControls, captureDay, matchesCriteria} from './library-filters';
 
 export type LibraryFilter = {kind: 'all' | 'favorite' | 'folder' | 'project'; folder?: string; projectId?: string};
-export function filterPhotos(photos: Photo[], filter: LibraryFilter, query = '', projects?: Project[]) {
-  const term = query.toLocaleLowerCase().trim();
+// Catalog updates usually retain unchanged photo objects. Keep the index
+// weakly keyed and validate the source fields so in-place metadata edits
+// cannot leave stale names or captions in search results.
+type SearchEntry=Pick<Photo,'name'|'cameraModel'|'format'|'caption'|'libraryDate'> & {taken:unknown;text:string};
+const searchText=new WeakMap<Photo,SearchEntry>();
+const normalize=(value:string)=>(/[\uff00-\uffef]/.test(value)?value.normalize('NFKC'):value).toLowerCase();
+function searchable(p:Photo){
+  const old=searchText.get(p);
+  if(old&&old.name===p.name&&old.cameraModel===p.cameraModel&&old.format===p.format&&old.caption===p.caption&&
+      old.libraryDate===p.libraryDate&&old.taken===p.dateTaken)return old.text;
+  const text=' '+normalize(p.name+' '+(p.cameraModel||'')+' '+formatOf(p)+' '+(p.caption||'')+' '+(p.libraryDate||''))+' ';
+  searchText.set(p,{name:p.name,cameraModel:p.cameraModel,format:p.format,caption:p.caption,libraryDate:p.libraryDate,taken:p.dateTaken,text});
+  return text;
+}
+export function filterPhotos(photos: Photo[], filter: LibraryFilter, query = '', projects?: Project[],criteria?:LibraryCriteria) {
+  const terms=normalize(query).trim().split(/\s+/).filter(Boolean);
+  // A single camera identifier such as "A" must not match the 'a' in Camera B.
+  const tokens=terms.map(term=>terms.length>1&&/^[a-z]$/.test(term)?' '+term+' ':term);
   const members=filter.kind==='project'?new Set(projects?.find(p=>p.id===filter.projectId)?.photoIds||[]):null;
-  return photos.filter(p => (filter.kind !== 'favorite' || p.favorite)
-    && (filter.kind !== 'folder' || folderOf(p.path) === filter.folder)
-    && (!members || members.has(p.id))
-    && (!term || (p.name + ' ' + (p.cameraModel || '') + ' ' + formatOf(p)+' '+(p.caption||'')+' '+(p.libraryDate||'')).toLocaleLowerCase().includes(term)));
+  const narrow=criteria&&(criteria.dates!=='any'||criteria.edits!=='any');
+  if(!tokens.length&&!narrow&&filter.kind==='all')return photos;
+  return photos.filter(p=>{
+    if(filter.kind==='favorite'&&!p.favorite||filter.kind==='folder'&&folderOf(p.path)!==filter.folder||
+       members&&!members.has(p.id)||narrow&&!matchesCriteria(p,criteria))return false;
+    if(!tokens.length)return true;
+    const value=searchable(p);
+    for(const token of tokens)if(!value.includes(token)&&
+       (p.libraryDate||!/^\d{4}(?:-\d{1,2}){0,2}$/.test(token)||!captureDay(p).includes(token)))return false;
+    return true;
+  });
 }
 export function ImportMenu({files, folder, sample, disabled}: {files: () => void; folder: () => void; sample: () => void; disabled: boolean}) {
   const [open, setOpen] = useState(false);
@@ -41,9 +64,9 @@ export function ImportMenu({files, folder, sample, disabled}: {files: () => void
 type SideProps = {
   state: Snapshot | null; filter: LibraryFilter; onFilter: (f: LibraryFilter) => void;
   busy: boolean; files: () => void; folder: () => void; sample: () => void; swatchPhoto:Photo|null; swatchesReady:boolean;
-  chosen: Recipe[]; togglePreset: (recipe: Recipe) => void; savePreset: () => void; close: () => void; manageProjects:()=>void;
+  presetBlocked:boolean; chosen: Recipe[]; togglePreset: (recipe: Recipe) => void; savePreset: () => void; close: () => void; manageProjects:()=>void;
 };
-export function Sidebar({state, filter, onFilter, busy, files, folder, sample, chosen, togglePreset, savePreset, close, manageProjects,swatchPhoto,swatchesReady}: SideProps) {
+export function Sidebar({state, filter, onFilter, busy, files, folder, sample, chosen, presetBlocked, togglePreset, savePreset, close, manageProjects,swatchPhoto,swatchesReady}: SideProps) {
   const photos = state?.catalog || [];
   const {folders,favorites}=useMemo(()=>{
     const folders=new Map<string,number>();
@@ -82,8 +105,9 @@ export function Sidebar({state, filter, onFilter, busy, files, folder, sample, c
           <IconButton label="将当前调整保存为预设" icon="plus" size={15} disabled={!state?.document || busy} onClick={savePreset}/></div>
         {presetOpen && <>
           <div className="mini-tabs" aria-label="预设分类"><button className={!personal?'active':''} onClick={()=>setPersonal(false)}>内置 {state?.presets.length || 0}</button><button className={personal?'active':''} onClick={()=>setPersonal(true)}>我的 {state?.userPresets.length || 0}</button></div>
+          {presetBlocked&&<p className="side-note">请先应用或退出区域编辑，再选择预设。</p>}
           <PresetSwatches photo={swatchPhoto} ready={swatchesReady} controls={state?.controls||[]} doc={state?.document??null}
-            recipes={presets} chosen={chosen} pick={togglePreset} busy={busy} personal={personal}/>
+            recipes={presets} chosen={chosen} pick={togglePreset} busy={busy||presetBlocked} personal={personal}/>
         </>}
       </div>
     </div>
@@ -158,7 +182,12 @@ function usePhotoWindow(photos:Photo[],selected:string|null,horizontal:boolean,e
     if(!active||!metrics.step)return;
     const old=anchor.current;
     anchor.current={scope,selected,metrics,first:old?.first??0,atEnd:old?.atEnd??false};
-    if(!old||old.scope!==scope||old.selected!==selected)reveal(searching||selectedIndex<0?0:selectedIndex,searching||selectedIndex<0?'start':'nearest');
+    // A newly typed query starts at the first result. Remounting after
+    // editing must instead reveal the selected photo in that same query.
+    if(!old||old.scope!==scope||old.selected!==selected){
+      const start=selectedIndex<0||(searching&&!!old&&old.scope!==scope);
+      reveal(start?0:selectedIndex,start?'start':'nearest');
+    }
     else if(old.metrics!==metrics)reveal(old.atEnd?photos.length-1:old.first,old.atEnd?'end':'start');
     else syncPosition();
   },[active,metrics,scope,selected,selectedIndex,photos.length,searching]);
@@ -219,7 +248,7 @@ export function LibraryView({photos, selected, filter, query, setQuery, select, 
       {relink&&<button className="secondary small" disabled={busy} onClick={relink}>找回原片</button>}
       {review&&<button className="secondary small" disabled={busy||!exposure.canAnalyze} onClick={review} title="并排挑片与基准校色；图库中按 P 保留、X 淘汰、U 清标">整组审片与校色</button>}
       {review&&<GridExposureSelect scope={exposure.scope} choose={exposure.setScope}/>}
-      <label className="inline-search library-search"><Icon name="search" size={14}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="搜索名称、相机或说明" aria-label="搜索照片"/></label></div>
+      <label className="inline-search library-search"><Icon name="search" size={14}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="搜索名称、相机或说明" title="空格分隔多个关键词，可组合名称、相机、说明、格式和日期。" aria-label="搜索照片"/></label></div>
     <div className="library-secondary"><LibraryCriteriaControls value={criteria} change={changeCriteria}/>{tools}</div>
     {(flags.error||exposure.error)&&<p className="field-error" role="alert">{flags.error||exposure.error}</p>}
     {photos.length ? <div className="photo-grid" ref={view.viewport} onScroll={view.onScroll} onKeyDown={e=>{
@@ -234,7 +263,7 @@ export function LibraryView({photos, selected, filter, query, setQuery, select, 
       <GridExposureLabel photo={p} value={flags.exposures[p.id]}/>
       <button className={'grid-fav ' + (p.favorite?'on':'')} onClick={()=>favorite(p)} disabled={busy} aria-label={(p.favorite?'取消收藏 ':'收藏 ')+p.name}><Icon name="star" size={15}/></button>
       {remove&&<button className="grid-remove" onClick={()=>remove(p)} disabled={busy} title={'从图库移除 '+p.name} aria-label={'从图库移除 '+p.name}><Icon name="trash" size={14}/></button>}
-    </article>)}</div></div></div> : narrowed?<div className="gallery-empty"><h2>没有符合日期和修图状态的照片</h2></div>:exposure.scope!=='all'?<div className="gallery-empty">
+    </article>)}</div></div></div> : narrowed?<div className="gallery-empty"><h2>没有符合日期和修图状态的照片</h2>{query&&<button className="text-button" onClick={()=>setQuery('')}>清除搜索</button>}</div>:exposure.scope!=='all'?<div className="gallery-empty">
       <h2>{exposure.loading?'正在查看曝光结果…':'此范围内没有对应的曝光提示'}</h2>
       {!exposure.loading&&<><p>在整组审片中分析原片后，可按曝光结果筛选。</p>
         <button className="text-button" onClick={()=>exposure.setScope('all')}>查看全部曝光</button></>}

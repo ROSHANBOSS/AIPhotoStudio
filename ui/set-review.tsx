@@ -1,9 +1,10 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
 import {Photo,Preview,Snapshot,invoke,messageOf} from './model';
+import {folderOf} from './model';
 import {Modal} from './widgets';
 import {detectPortraits} from './portrait-detector';
 import {SetMatchPanel} from './set-match';
-import {Evidence,EyeManual,GridExposure,Mark,ReviewFace,ReviewRow,ReviewRows,Verdict,burstGroups,emptyRow,evidenceFor,eyesFor,exposureEvent,qualityFor,reviewMatches,keyMarks,markEvent,markLabels,writeReview} from './set-review-data';
+import {Evidence,EyeManual,GridExposure,Mark,ReviewFace,ReviewRow,ReviewRows,Verdict,reviewDisagreements,captureSessions,sessionPicks,auditPicks,SessionBoundaries,burstGroups,emptyRow,evidenceFor,eyesFor,exposureEvent,qualityFor,reviewMatches,keyMarks,markEvent,markLabels,writeReview} from './set-review-data';
 import {EyeReview,EyeSelection} from './set-review-eye';
 import {EyeQueue,SeriesAnchor} from './set-review-queue';
 import {ComparisonPicker} from './set-review-pair';
@@ -133,18 +134,62 @@ export function SetReviewDialog({photos,selected,close,saved,initialScope='all'}
       const ev=evidenceFor(p,latestRows.current[p.id]);return ev&&ev.composition==null;
     }).length);
   },[photos,ready,progress]);
+  const [minutes,setMinutes]=useState(30);
+  const [boundaries,changeBoundaries]=useState<SessionBoundaries>(()=>new Map());
+  const sessions=useMemo(()=>captureSessions(photos,minutes,boundaries),[photos,minutes,boundaries]);
+  const reviewing=scope==='missedPicks'||scope==='declinedPicks';
+  const picks=useMemo(()=>reviewing?auditPicks(sessions,rows,level):null,[sessions,rows,level,reviewing]);
+  const audit=useMemo(()=>reviewDisagreements(photos,rows,level),[photos,rows,level]);
+  const shortlist=useMemo(()=>sessionPicks(sessions,rows,level),[sessions,rows,level]);
   const pool=useMemo(()=>{
+    if(scope.startsWith('session:'))return sessions.find(s=>s.id===scope.slice(8))?.photos||[];
+    if(scope==='missedPicks')return picks?.omitted||[];
+    if(scope==='declinedPicks')return picks?.rejected||[];
+    if(scope==='audit')return audit.differences;
+    if(scope==='pendingAudit')return audit.unknown;
+    if(scope==='shortlist')return shortlist;
     if(scope.startsWith('group:'))return groups.find(group=>group[0].id===scope.slice(6))||[];
     if(scope==='pair')return manualGroup;
     if(['flagged','over','under','eyes','unknownEyes'].includes(scope))return photos.filter(p=>reviewMatches(scope,p,rows[p.id],level));
     if(scope==='all')return photos;
     return photos.filter(p=>(rows[p.id]?.mark||'none')===scope);
-  },[photos,rows,groups,scope,level,manualGroup]);
+  },[photos,rows,groups,scope,level,manualGroup,sessions,shortlist,audit,picks]);
   const index=Math.max(0,Math.min(position,pool.length-1));
   const start=Math.min(Math.floor(index/columns)*columns,Math.max(0,pool.length-columns));
   const active=pool[index];
+  const sessionAt=scope.startsWith('session:')?sessions.findIndex(s=>s.id===scope.slice(8)):-1;
+  const prior=sessionAt>0?sessions[sessionAt-1]:undefined;
+  const canJoin=!!prior&&prior.timed===sessions[sessionAt]?.timed&&active&&
+    folderOf(prior.photos[0].path).toLowerCase()===folderOf(active.path).toLowerCase();
+  function divide(mode:'split'|'join'|'reset'){
+    if(!active&&mode!=='reset')return;
+    const next=mode==='reset'?new Map<string,'split'|'join'>():new Map(boundaries);
+    if(active&&mode!=='reset')next.set(active.id,mode);
+    changeBoundaries(next);
+    const parent=active&&captureSessions(photos,minutes,next).find(s=>s.photos.some(p=>p.id===active.id));
+    setScope(parent?'session:'+parent.id:'shortlist');
+    setPosition(parent?parent.photos.findIndex(p=>p.id===active.id):0);
+    setChoosePair(false);
+  }
   const activeRow=active?(rows[active.id]||emptyRow(active.id)):null;
   const activeEvidence=active?evidenceFor(active,activeRow||undefined):null;
+  async function changeBurst(mode:'group'|'alone'|'auto',selection:Photo[]){
+    if(!ready||progress||confirming||!selection.length)return;
+    const keys=selection.map(p=>p.id);
+    const expected=keys.map(id=>rows[id]?.burst||'');
+    setConfirming(true);setError('');
+    try{
+      await writes.current;
+      const values=await invoke<(string|null)[]>('setReviewBurst',{mode,ids:keys,expected});
+      const next={...latestRows.current};
+      keys.forEach((id,i)=>{next[id]={...(next[id]||emptyRow(id)),burst:values[i]};});
+      setRows(next);setGroups(burstGroups(photos,next));
+      setChoosePair(false);setPair([]);
+      setScope(mode==='group'?'group:'+keys[0]:'all');
+      setPosition(mode==='group'?0:Math.max(0,photos.findIndex(p=>p.id===keys[0])));
+    }catch(e){setError(messageOf(e));}
+    finally{setConfirming(false);}
+  }
   function changeSensitivity(value:number){
     setError('');
     writes.current=writes.current.then(async()=>{setLevel(await invoke<number>('setReviewSensitivity',{level:value}));setPosition(0);window.dispatchEvent(new Event(exposureEvent));})
@@ -204,14 +249,31 @@ export function SetReviewDialog({photos,selected,close,saved,initialScope='all'}
         <option value="all">全部 {photos.length} 张</option><option value="keep">已保留</option><option value="reject">已淘汰</option>
         <option value="none">未标记</option><option value="flagged">全部问题提示</option>
         <option value="over">过曝提示</option><option value="under">欠曝提示</option><option value="eyes">闭眼提示</option><option value="unknownEyes">有眼睑待判的人脸</option>
+        <option value="missedPicks">人工保留但未入自动前三</option>
+          <option value="declinedPicks">自动前三但人工淘汰</option>
+          <option value="audit">人工与检测有分歧 · {audit.differences.length} 张</option>
+        <option value="pendingAudit">已选片待核对 · {audit.unknown.length} 张</option>
+        <option value="shortlist">每场初选 · {shortlist.length} 张</option>
+        <optgroup label="拍摄场次">{sessions.map((s,i)=><option key={s.id} value={'session:'+s.id}>{i+1} · {s.photos.length} 张 · {s.label}</option>)}</optgroup>
         {manualGroup.length>=2&&<option value="pair">{manualGroup.length===2?'人工构图对比':'本次手选组'} · {manualGroup.length} 张</option>}
-        {groups.map((g,i)=><option value={'group:'+g[0].id} key={g[0].id}>相似组 {i+1} · {g.length} 张 · {g[0].name}</option>)}
+        {groups.map((g,i)=><option value={'group:'+g[0].id} key={g[0].id}>{rows[g[0].id]?.burst?'手选组':'相似组'} {i+1} · {g.length} 张 · {g[0].name}</option>)}
       </select></label>
       <label>并排 <select aria-label="并排" value={columns} disabled={scope==='pair'&&manualGroup.length===2} onChange={e=>setColumns(Number(e.target.value))}>{[2,3,4].map(n=><option key={n} value={n}>{n} 张</option>)}</select></label>
       <label>检测灵敏度 <select aria-label="检测灵敏度" disabled={!ready} value={level} onChange={e=>changeSensitivity(Number(e.target.value))}>
         <option value="0">低</option><option value="1">标准</option><option value="2">高</option></select></label>
-      <button className="secondary small" disabled={!ready} onClick={()=>{if(progress)stop();else void analyze();}}>{progress?'停止分析':'分析连拍与人脸'}</button>
+      <button className="secondary small" disabled={!ready||confirming} onClick={()=>{if(progress)stop();else void analyze(scope.startsWith('session:')?pool:photos);}}>{progress?'停止分析':scope.startsWith('session:')?'分析本场':'分析连拍与人脸'}</button>
       <span role="status">{progress||('相似组 '+groups.length+' 组'+(oldComposition?' · '+oldComposition+' 张可重新分析构图':''))}</span></div>
+      {(scope==='audit'||scope==='pendingAudit')&&<small role="status">保留但有自动提示 {audit.kept.length} 张 · 淘汰但未见问题 {audit.rejected.length} 张 · 证据不足 {audit.unknown.length} 张。按原始检测复核，保留你的标记。</small>}
+      {picks&&<small role="status">已标记照片中，自动前三漏选保留片 {picks.omitted.length}/{picks.kept}，入选后被淘汰 {picks.rejected.length}/{picks.known}。证据不足 {picks.pending} 张另计。每场只取三张，未入选也会保留原图。</small>}
+      {(scope==='shortlist'||scope.startsWith('session:'))&&<div className="button-line">
+        <label>分场间隔 <select aria-label="分场间隔" value={minutes} disabled={!!progress} onChange={e=>{
+          setMinutes(Number(e.target.value));setScope('shortlist');setPosition(0);setChoosePair(false);
+        }}>{[5,15,30,60,120].map(n=><option key={n} value={n}>{n} 分钟</option>)}</select></label>
+        <small>按文件夹与相邻拍摄间隔分为 {sessions.length} 场，缺时间的按目录另列。每场初选至多三张，优先保留片。基准校色同步使用本次分场。</small>
+        {sessionAt>=0&&active&&<button className="secondary small" disabled={!!progress||(!index&&!canJoin)}
+          onClick={()=>divide(index?'split':'join')}>{index?'从此张另分一场':'与上场合并'}</button>}
+        {!!boundaries.size&&<button className="secondary small" disabled={!!progress} onClick={()=>divide('reset')}>重置本次分场修正（{boundaries.size}）</button>}
+        {sessionAt>=0&&<small>修正仅在本窗口有效，跨目录或缺少时间的不同组不能合并。</small>}</div>}
       <div className="set-compare" style={{gridTemplateColumns:'repeat('+columns+', minmax(0,1fr))'}}>
         {pool.slice(start,start+columns).map((p,i)=>{
           const row=rows[p.id]||emptyRow(p.id),e=evidenceFor(p,row),q=e?.quality?.[level],eyes=eyesFor(e,level);
@@ -235,6 +297,23 @@ export function SetReviewDialog({photos,selected,close,saved,initialScope='all'}
           onClick={()=>void setField(active.id,'mark',mark)}>{['保留 P','淘汰 X','清标 U'][i]}</button>)}
           {photos.length>1&&<button className="secondary small" onClick={()=>setChoosePair(v=>!v)}>比较不同构图</button>}
           {photos.length>=3&&<button className="secondary small" onClick={()=>setChoosePair(true)}>挑选家庭连拍</button>}</>)}</div>
+      {active&&(scope==='pair'||scope.startsWith('group:')||activeRow?.burst)&&
+        <div className="set-tools" role="group" aria-label="连拍分组">
+          {scope==='pair'&&manualGroup.length>1&&<>
+            <button className="secondary small" disabled={!ready||!!progress||confirming||manualGroup.length>400}
+              onClick={()=>void changeBurst('group',manualGroup)}>保存手选组</button>
+            <small>{manualGroup.length>400?'每组最多 400 张。':'保存后，所选照片会移出原组。原片与挑片标记不变。'}</small>
+          </>}
+          {scope.startsWith('group:')&&<button className="secondary small" disabled={!ready||!!progress||confirming}
+            onClick={()=>void changeBurst('alone',[active])}>将当前照片单列</button>}
+          {activeRow?.burst&&<>
+            <small>{activeRow.burst==='alone'?'已单列':'已保存手选分组'}</small>
+            <button className="secondary small" disabled={!ready||!!progress||confirming}
+              onClick={()=>void changeBurst('auto',[active])}>此张恢复自动分组</button>
+            {scope.startsWith('group:')&&<button className="secondary small" disabled={!ready||!!progress||confirming}
+              onClick={()=>void changeBurst('auto',pool)}>组内可见照片恢复自动</button>}
+          </>}
+        </div>}
       {active&&choosePair&&<ComparisonPicker key={active.id} anchor={active} photos={photos} groups={groups} initial={scope==='pair'?pair:[]} close={()=>setChoosePair(false)}
         compare={ids=>{setPair(ids);setColumns(Math.min(4,ids.length));setScope('pair');setPosition(0);setChoosePair(false);}}/>}
       {(scope==='pair'||scope.startsWith('group:'))&&<FamilyPick photos={pool} rows={rows} level={level} busy={!!progress||!ready}
@@ -254,7 +333,7 @@ export function SetReviewDialog({photos,selected,close,saved,initialScope='all'}
     </div>:tab==='queue'?<EyeQueue photos={photos} rows={rows} groups={reviewGroups} level={level} save={changeFace} progress={progress} series={series} setSeries={setSeries}
       busy={confirming} setBusy={setConfirming} analyze={()=>{if(progress)stop();else void analyze();}}
       openPhoto={p=>{setScope('all');setPosition(photos.findIndex(x=>x.id===p.id));setChoosePair(false);setTab('review');}}/>:
-      <SetMatchPanel photos={photos} selected={selected} rows={rows} saved={saved} committing={setConfirming}/>}
+      <SetMatchPanel boundaries={boundaries} minutes={minutes} photos={photos} selected={selected} rows={rows} saved={saved} committing={setConfirming}/>}
     {error&&<p role="alert" className="field-error">{error}</p>}
   </Modal>;
 }

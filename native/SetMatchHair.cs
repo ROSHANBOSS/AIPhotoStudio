@@ -97,17 +97,19 @@ namespace AIPhotoStudio
             var active=Enumerable.Range(0,alpha.Length).Where(i=>alpha[i]>0).ToArray();
             return active.Length>0&&FromPixels(alpha,active).Area().Identity(digest)==layer.id;
         }
-        private static bool InHead(BodyBox b,double u,double v){
+        private static bool InHead(BodyBox b,double u,double v,bool loose=false){
             double x=(u-b.x)/b.w,y=(v-b.y)/b.h;
+            if(loose)return Math.Pow((x-.5)/2.00,2)+Math.Pow((y-.30)/1.35,2)<1;
             return x>=-.47&&x<=1.47&&y>=-.68&&y<=1.04&&Math.Pow((x-.5)/1.02,2)+Math.Pow((y-.19)/.95,2)<1;
         }
-        internal static SetMatchHair Locate(FaceMesh face,FaceMesh[] faces,byte[] category,string binding,int width,int height)
+        internal static SetMatchHair Locate(FaceMesh face,FaceMesh[] faces,byte[] category,string binding,int width,int height,bool loose=false)
         {
             double step=Math.Max(.5,Math.Max(Math.Min(width,height)/220d,Math.Max(width,height)/1000d));
             int padX=Math.Max(2,(int)Math.Ceiling(.5+Side*step/width)),padY=Math.Max(2,(int)Math.Ceiling(.5+Side*step/height));
             if(category==null||face.Box.w*Side<2*padX+5||face.Box.h*Side<2*padY+5)return null;
             var box=face.Box;var protectedFace=new bool[Side*Side];var field=new byte[Side*Side];
-            int x0=Math.Max(0,(int)Math.Floor((box.x-.5*box.w)*Side)),x1=Math.Min(Side-1,(int)Math.Ceiling((box.x+1.5*box.w)*Side));
+            double sideReach=loose?1.40:.50;
+            int x0=Math.Max(0,(int)Math.Floor((box.x-sideReach*box.w)*Side)),x1=Math.Min(Side-1,(int)Math.Ceiling((box.x+(1+sideReach)*box.w)*Side));
             int y0=Math.Max(0,(int)Math.Floor((box.y-.7*box.h)*Side)),y1=Math.Min(Side-1,(int)Math.Ceiling((box.y+1.1*box.h)*Side));
             for(int y=y0;y<=y1;y++)for(int x=x0;x<=x1;x++){
                 double u=(x+.5)/Side,v=(y+.5)/Side;
@@ -118,8 +120,8 @@ namespace AIPhotoStudio
             }
             for(int y=y0;y<=y1;y++)for(int x=x0;x<=x1;x++){
                 double u=(x+.5)/Side,v=(y+.5)/Side;int index=y*Side+x;
-                if(faces.Any(other=>other!=face&&InHead(other.Box,u,v)))protectedFace[index]=true;
-                if(protectedFace[index]||category[index]<116||!InHead(box,u,v))continue;
+                if(faces.Any(other=>other!=face&&InHead(other.Box,u,v,loose)))protectedFace[index]=true;
+                if(protectedFace[index]||category[index]<116||!InHead(box,u,v,loose))continue;
                 field[index]=(byte)Math.Min(255,(category[index]-115)*2);
             }
             // Keep the connected component that meets the crown or temple of this head.

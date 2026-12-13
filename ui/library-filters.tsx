@@ -4,7 +4,15 @@ import type {Photo} from './model';
 export type LibraryCriteria={dates:'any'|'known'|'unknown';from:string;to:string;edits:'any'|'edited'|'untouched'};
 export const allCriteria:LibraryCriteria={dates:'any',from:'',to:'',edits:'any'};
 
+const captureCache=new WeakMap<Photo,{raw:unknown;day:string}>();
 export function captureDay(photo:Photo) {
+  const entry=captureCache.get(photo);
+  if(entry&&entry.raw===photo.dateTaken)return entry.day;
+  const day=parseDay(photo);
+  captureCache.set(photo,{raw:photo.dateTaken,day});
+  return day;
+}
+function parseDay(photo:Photo){
   const m=/^(\d{4})[:-](\d{2})[:-](\d{2})(?:$|[ T])/.exec(String(photo.dateTaken??'').trim());
   if(!m)return '';
   const iso=m.slice(1).join('-'),date=new Date(iso+'T12:00:00Z');
@@ -15,6 +23,7 @@ export function matchesCriteria(photo:Photo,criteria:LibraryCriteria) {
   if(criteria.dates==='any')return true;
   const day=photo.libraryDate||captureDay(photo);
   if(criteria.dates==='unknown')return !day;
+  if(criteria.from&&criteria.to&&criteria.from>criteria.to)return false;
   const start=day.length===4?day+'-01-01':day.length===7?day+'-01':day;
   let last=day;
   if(day.length===4)last=day+'-12-31';

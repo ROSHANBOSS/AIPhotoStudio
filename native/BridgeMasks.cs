@@ -44,6 +44,8 @@ namespace AIPhotoStudio
             internal string Id,Hash,Token,Kind,Scene,Alpha,Guard;
             internal GarmentDivision Garment;
             internal int Person=-1;
+            internal bool Focus;
+            internal BodyGeometry[] Protect;
             internal long Revision;
             internal BodyGeometry Subject;
         }
@@ -66,7 +68,8 @@ namespace AIPhotoStudio
             LocalEdits.ValidateSource(set,work.PathFor(TextOf(args,"id")));
             var masks=new List<object>();
             if(set.primaryName!=null)masks.Add(new {slot=0,name=set.primaryName,kind="brush"});
-            foreach(var layer in set.layers)masks.Add(new {slot=layer.slot,name=layer.name,kind=layer.kind,person=layer.person,manualFace=layer.manualFace,
+            foreach(var layer in set.layers)masks.Add(new {slot=layer.slot,name=layer.name,
+                kind=layer.kind=="balancedSkin"?"matureSkin":layer.kind,balancedSkin=layer.kind=="balancedSkin",person=layer.person,manualFace=layer.manualFace,
                 combination=layer.combination==null?null:new {first=LocalEdits.OperandSlot(set,layer.combination.first),
                     second=LocalEdits.OperandSlot(set,layer.combination.second),operation=layer.combination.operation}});
             if(args.ContainsKey("summary")&&Object.Equals(args["summary"],true))return new {masks=masks,hasPrimaryStrokes=set.primary.Length>0};
@@ -265,11 +268,21 @@ namespace AIPhotoStudio
                 ticket.Garment=GarmentDivision.From(ticket.Subject,TextOf(args,"garmentPart"),
                     args.ContainsKey("garmentLine")?(double?)StudioWorkspace.Number(args["garmentLine"]):null);
             }
-            if(kind=="backdrop"&&ticket.Subject!=null)throw new ArgumentException("背景布选区需要使用整张照片。");
+            bool depth=kind=="backdrop"&&args.TryGetValue("depthPerson",out requested)&&object.Equals(requested,true);
+            if(depth!=(kind=="backdrop"&&ticket.Subject!=null))throw new ArgumentException("背景布选区需要使用整张照片。");
+            ticket.Focus=args.TryGetValue("focusPerson",out requested)&&object.Equals(requested,true);
+            if(ticket.Focus&&!depth)throw new ArgumentException("请先在人体美型中识别当前原片的这个人物。");
+            if(args.TryGetValue("protectPeople",out requested)&&object.Equals(requested,true)){
+                var values=work.ValuesFor(id);
+                if(kind!="backdrop"||depth||!BodyAssets.MatchesSource(values,ticket.Hash))
+                    throw new InvalidOperationException("请先在人体美型中识别当前原片的这个人物。");
+                ticket.Protect=BodyAssets.ResolveScene(values).Subjects.Where(p=>p.Available.Any(v=>v)).ToArray();
+                if(ticket.Protect.Length==0)throw new InvalidOperationException("请先在人体美型中识别当前原片的这个人物。");
+            }
             var data=Map(await EncodePreview(await Render(path,work.NeutralFor(id,path,Convert.ToInt64(args["revision"])),768)));
             Selected(args);
             if(ticket!=maskTicket||ticket.Hash!=await Task.Run(()=>work.OriginalHash(id)))throw new InvalidOperationException("照片或选区识别请求已经变化。");
-            return new {token=ticket.Token,image=data["image"],box=ticket.Subject==null?null:ticket.Subject.Box};
+            return new {token=ticket.Token,image=data["image"],box=depth||ticket.Subject==null?null:ticket.Subject.Box};
         }
         private MaskTicket CurrentMaskTicket(Dictionary<string,object> args)
         {
@@ -280,11 +293,36 @@ namespace AIPhotoStudio
                 throw new InvalidOperationException("请重新识别当前原片并确认选区。");
             return ticket;
         }
+        // Body and background predictions are independent. Their outlines can disagree
+        // even around an ear or a jaw. Taper the blur outside the pose silhouette and
+        // keep an ambiguous overlap sharp. Save the result as an editable alpha layer.
+        private static double DepthProtection(double probability)
+        {
+            double t=Math.Max(0,Math.Min(1,(probability-.095)/.27));
+            return t*t*(3-2*t);
+        }
+        private static void ProtectFocus(byte[] alpha,BodyGeometry[] people)
+        {
+            int side=LocalEdits.PredictionSide;
+            for(int i=0;i<alpha.Length;i++){
+                if(alpha[i]==0)continue;
+                double x=(i%side+.5)/side,y=(i/side+.5)/side,occupied=0;
+                foreach(var p in people){
+                    occupied=Math.Max(occupied,BodyAssets.Probability(p.Mask,x,y));
+                    if(occupied>=.365)break;
+                }
+                alpha[i]=(byte)Math.Round(alpha[i]*(1-DepthProtection(occupied)));
+            }
+        }
         private object MaskPreview(Dictionary<string,object> args)
         {
             var ticket=CurrentMaskTicket(args);
             if(ticket.Alpha!=null)throw new InvalidOperationException("此识别预览已经生成，请重新识别后再替换。");
             var alpha=LocalEdits.CheckPrediction(TextOf(args,"alpha"));
+            if(ticket.Protect!=null){
+                ProtectFocus(alpha,ticket.Protect);
+                if(alpha.Count(v=>v>=128)<24)throw new InvalidOperationException("这个人物的该区域太小或被遮挡，请使用画笔手动选择。");
+            }
             if(ticket.Subject!=null)
             {
                 int side=LocalEdits.PredictionSide,visible=0;
@@ -297,13 +335,30 @@ namespace AIPhotoStudio
                     double other=subject.OtherPeople==null?0:BodyAssets.Probability(subject.OtherPeople,u,v);
                     // Ambiguous contours belong to neither selection. This gate remains in force for later brush refinements.
                     double coverage=Math.Max(0,Math.Min(1,(own-other-.055)/.69))*Math.Max(0,Math.Min(1,(.28-other)/.19));
+                    if(ticket.Kind=="backdrop"){
+                        // Explicit subject blur. Keep shared borders and other people sharp.
+                        // Save one ordinary, editable alpha plane in this photo's recipe.
+                        double selected=coverage*(1-alpha[i]/255.0);
+                        if(ticket.Focus){
+                            // One action can put the chosen person in focus. Let the
+                            // finer foreground mask protect wisps along that outline.
+                            double support=DepthProtection(Math.Min(1,own*3))*(1-alpha[i]/255.0);
+                            // A low-confidence island on a bystander's face must not
+                            // punch a sharp hole through that person's blur.
+                            double rival=DepthProtection(other-own);
+                            selected=1-(1-rival)*Math.Max(support,DepthProtection(own));
+                        }
+                        alpha[i]=(byte)Math.Round(255*selected);
+                        if(alpha[i]>=128)visible++;
+                        continue;
+                    }
                     if(ticket.Garment!=null)coverage*=ticket.Garment.At(u,v);
                     guard[i]=(byte)Math.Round(255*coverage);
                     if(guard[i]==0)alpha[i]=0;
                     if(alpha[i]*coverage>=128)visible++;
                 }
                 if(visible<24)throw new InvalidOperationException("这个人物的该区域太小或被遮挡，请使用画笔手动选择。");
-                ticket.Guard=Convert.ToBase64String(guard);
+                if(ticket.Kind!="backdrop")ticket.Guard=Convert.ToBase64String(guard);
             }
             ticket.Alpha=Convert.ToBase64String(alpha);
             return new {alpha=ticket.Alpha,guard=ticket.Guard};
@@ -354,6 +409,7 @@ namespace AIPhotoStudio
                 string kind=TextOf(args,"kind");
                 string alpha=null,guard=null,scene=null,garmentName=null;int? person=null;
                 StudioFinish.FaceSample faceSample=null;
+                int depthIndex=-1;bool focus=false;
                 bool cutout=kind=="segmentCutout";
                 bool fromSegment=cutout||kind=="segmentBackdrop";
                 if(fromSegment)
@@ -372,13 +428,18 @@ namespace AIPhotoStudio
                     alpha=ticket.Alpha;guard=ticket.Guard;scene=ticket.Scene;
                     if(ticket.Garment!=null)garmentName=ticket.Garment.Name;
                     if(kind=="skin")faceSample=StudioFinish.FaceSample.From(ticket.Subject);
-                    if(ticket.Person>=0)person=ticket.Person;
+                    if(kind=="backdrop"&&ticket.Person>=0){depthIndex=ticket.Person;focus=ticket.Focus;scene=null;}
+                    else if(ticket.Person>=0)person=ticket.Person;
                 }
                 else if(kind!="brush"&&!StudioFinish.HandDetail(kind))throw new ArgumentException("蒙版类型无效。");
                 bool reusePrimary=kind=="brush"&&set.primaryName==null&&set.primary.Length==0;
                 slot=reusePrimary?0:Enumerable.Range(1,LocalEdits.MaxExtraMasks).FirstOrDefault(n=>!set.Exists(n));
                 if(!reusePrimary&&slot==0)throw new InvalidOperationException("可添加的独立蒙版已满，请先移除一个蒙版。");
                 string stem=cutout?"抠图背景":fromSegment?"虚化背景":kind=="brush"?"手绘蒙版":garmentName??StudioFinish.Name(kind);
+                if(kind=="matureSkin"&&args.ContainsKey("skinPatch")&&object.Equals(args["skinPatch"],true))stem="局部淡斑与肤色";
+                if(kind=="matureSkin"&&args.ContainsKey("featurePatch")&&object.Equals(args["featurePatch"],true))stem="单侧五官微调";
+                if(kind=="matureSkin"&&args.ContainsKey("lensInk")&&object.Equals(args["lensInk"],true))stem="镜内眼妆";
+                if(depthIndex>=0)stem="人物 "+(depthIndex+1)+(focus?" · 保留清晰":" · 独立虚化");
                 if(person.HasValue)stem="人物 "+(person.Value+1)+" · "+stem;
                 string name=stem+(kind=="brush"?" "+(slot+1):"");
                 var names=set.layers.Select(l=>l.name).Concat(new[]{set.primaryName}).ToList();
@@ -388,7 +449,7 @@ namespace AIPhotoStudio
                 else set.layers.Add(new LocalEdits.MaskLayer{id=identity,slot=slot,name=name,kind=kind,alpha=alpha,guard=guard,person=person,bodyScene=scene,faceSample=faceSample,strokes=new LocalEdits.Stroke[0]});
                 if(kind=="fabric")reset[LocalEdits.ToneKey(slot,"fabricguard")]=100;
                 if(cutout)reset[LocalEdits.ToneKey(slot,"backgroundOutput")]=1;
-                else if(fromSegment)reset[LocalEdits.ToneKey(slot,"backgroundBlur")]=40;
+                else if(fromSegment||depthIndex>=0)reset[LocalEdits.ToneKey(slot,"backgroundBlur")]=40;
                 label="新建蒙版 · "+name;
             }
             else
@@ -419,7 +480,7 @@ namespace AIPhotoStudio
                     if(slot==0)
                     {
                         set.primaryName=null;set.primaryId=null;
-                        if(!set.primary.Any(s=>s.kind=="warp"||s.kind=="redEye"||LocalEdits.IsRepair(s.kind)))set.primary=set.primary.Where(s=>s.kind=="protect").ToArray();
+                        if(!set.RequiresMask20&&!set.primary.Any(s=>LocalEdits.IsWarp(s.kind)||s.kind=="redEye"||LocalEdits.IsRepair(s.kind)))set.primary=set.primary.Where(s=>s.kind=="protect").ToArray();
                     }
                     else set.layers.Remove(layer);
                     label="移除蒙版 · "+name;

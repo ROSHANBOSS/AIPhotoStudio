@@ -397,7 +397,7 @@ namespace AIPhotoStudio
                 // verified overview modes, reduce its developed four-channel rows directly.
                 int w=(int)m["activeWidth"],h=(int)m["activeHeight"];Dimensions(w,h);
                 int profile=(bool)m["cameraModeVerified"]?Convert.ToInt32(m["referenceSampleId"]):0;
-                bool direct=edge>0&&(profile==5284||profile==1371)&&Int(p,Id+340)==3&&Int(p,Sizes+32)==0&&
+                bool direct=edge>0&&(profile==5284||profile==1371||profile==3581)&&Int(p,Id+340)==3&&Int(p,Sizes+32)==0&&
                     Short(p,Sizes+6)==w&&Short(p,Sizes+4)==h&&Short(p,Sizes+14)==w&&Short(p,Sizes+12)==h;
                 IntPtr pixels=Marshal.ReadIntPtr(p);int channels=4;
                 if(!direct||pixels==IntPtr.Zero){

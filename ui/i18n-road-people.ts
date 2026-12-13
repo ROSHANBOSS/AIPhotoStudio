@@ -11,6 +11,7 @@ export const strings:Record<string,string>={
   '核对椭圆内的人脸。采用后可调局部光色，五官塑形需要完整的人脸关键点。':'Check the face inside the ellipse. After accepting, you can edit local light and color. Reshaping features requires a complete face landmark map.',
   '采用侧脸范围':'Use face area','查找遗漏侧脸':'Look for missed profiles','停止查找':'Stop search',
   '选一处范围，在原图上核对。':'Select a suggested area and check it on the original photo.',
+  '发现与单眼重叠的疑似人脸，未自动新增。请在原图核对。':'A possible face overlaps one eye. Check the original before adding it.',
   '正在查找侧脸和画面边缘的人脸…':'Looking for profiles and faces at the edge of the photo…',
   '没有检测到清晰的新面部范围。可点选或手动框住漏检的人脸。':'No additional face areas found with enough confidence. Click a missed face or draw its outline.',
   '侧脸范围模型不可用，请手动补选人脸。':'The face outline model is unavailable. Mark the missed face manually.',
@@ -61,6 +62,7 @@ export const strings:Record<string,string>={
 };
 export const patterns:Array<[RegExp,(...groups:string[])=>string]>=[
   [/^核对侧脸范围 (\d+)$/,(n)=>'Review face area '+n],
+  [/^核对重叠范围 (\d+)$/,(n)=>'Review overlap '+n],
   [/^(闭眼待核对的人脸|偏软的人脸|眼睑不清的人脸) ([0-9、]+)$/, (s,n)=>({'闭眼待核对的人脸':'Check possible eye closure on face','偏软的人脸':'Soft face','眼睑不清的人脸':'Unclear eyelids on face'}[s]+' '+n.replace(/、/g,', '))],
   [/^(手选人脸|蒙版交集|蒙版相减) (\d+)$/,(name,n)=>strings[name]+' '+n],
 ];

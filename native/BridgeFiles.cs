@@ -125,7 +125,11 @@ namespace AIPhotoStudio
                     catch(Exception ex){throw new IOException(ExportError(ex));}
                     details.Add(detail);
                     output.Add(target);
-                    try{work.StoreSingleExport(id,values,target,detail);work.RememberOutput(id,target,settings);}
+                    try{work.StoreSingleExport(id,values,target,detail);work.RememberOutput(id,target,settings);
+#if !STABLE
+                        work.TrackOutput(id,values,target,detail,settings,settings.ProfileId);
+#endif
+                    }
                     catch(Exception){return new {count=1,paths=output,files=details,errors=new[]{L("成品已写入，上次导出记录未能保存。","The file was written, but its export history could not be saved.")}};}
                 }
             }
@@ -201,6 +205,10 @@ namespace AIPhotoStudio
                     details.Add(Imaging.WriteOutput(path,target,()=>Imaging.Render(path,values,0,token),token,settings.LongEdge,settings.Quality,
                         null,"srgb",null,f=>work.EnsureNoPrivacyDraft(id),settings.MaxBytes,settings.MinEdge,settings.Matte));
                     outputs.Add(target);written.Add(id);
+#if !STABLE
+                    try{work.TrackOutput(id,values,target,details[details.Count-1],settings,null);}
+                    catch(Exception){errors.Add(Path.GetFileName(target)+" · 成品已写入，未能记录导出状态。");}
+#endif
                 }
                 catch(OperationCanceledException){if(!token.IsCancellationRequested)throw;break;}
                 catch(Exception ex){errors.Add((path==null?id:Path.GetFileName(path))+" · "+ExportError(ex));}

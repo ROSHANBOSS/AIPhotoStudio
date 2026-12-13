@@ -5,6 +5,7 @@ import {MatteFilter,mayHaveAlpha} from './transparency';
 import {LastOutput,PositionOutput,QualityProof} from './share-tools';
 import {outputDimensions,ShareReview,useShareReview} from './share-review';
 import {PersonalExports,Profile} from './personal-exports';
+import {CredentialRequirements} from './credential-requirements';
 
 export type ExportSettings={format:'jpeg'|'png'|'tiff';longEdge:number;quality:number;maxBytes?:number;minEdge?:number;matte?:string;measuredBytes?:number;
   layout?:'pad'|'crop';outputWidth?:number;outputHeight?:number;positionX?:number;positionY?:number;background?:string;profileId?:string};
@@ -107,7 +108,9 @@ export function ExportDialog({id,revision,name,width,height,cutout,framed,busy:p
       <small>{validExport(options)?outputDimensions(options,width,height).join(' × ')+' px':''} · {options.format.toUpperCase()} {options.maxBytes?'≤ '+options.maxBytes.toLocaleString()+' B':''}</small>
       <small>保存位置 · {last?<span translate="no">{last.directory}</span>:'另存时选择文件夹'}</small></fieldset>
     <details className="export-advanced" open={advanced} onToggle={e=>setAdvanced(e.currentTarget.open)}><summary>调整尺寸、格式与取景</summary>
-    {registration&&<small>示例尺寸与体积可改，请填写本次报名的实际要求。</small>}
+    {registration&&<><small>示例尺寸与体积可改，请填写本次报名的实际要求。</small>
+      <CredentialRequirements id={id} revision={revision} busy={busy||measuring} working={setProfileBusy}
+        apply={v=>{change(v);setFieldKey(n=>n+1);}}/></>}
     <ExportFields key={fieldKey} value={options} change={v=>{change(v);if(!registration)setQuick('custom');}} busy={busy||measuring} width={width} height={height}/>
     {options.layout&&validExport(options)&&<fieldset className="export-fields" disabled={busy||measuring}><PositionOutput value={options} change={change} image={proof} width={width} height={height}/></fieldset>}
     </details>

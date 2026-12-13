@@ -11,7 +11,7 @@ export type Evidence={version?:number;source:string;frame:number;signature:strin
   faces?:ReviewFace[]|null;quality?:Quality[]|null;brightFraction?:number;darkFraction?:number;medianLuma?:number;
   eyes:'unknown'|'suspect'|'clear';detection:string;faceCount:number;softFaces:number[];narrowEyes:number[];uncertainEyes?:number[]};
 export type GridExposure={frame:number;over:boolean;under:boolean};
-export type ReviewRow={id:string;mark:Mark;blur:Verdict;eyes:Verdict;evidence?:Evidence|null;exposure?:GridExposure|null};
+export type ReviewRow={id:string;burst?:string|null;mark:Mark;blur:Verdict;eyes:Verdict;evidence?:Evidence|null;exposure?:GridExposure|null};
 export type ReviewRows=Record<string,ReviewRow>;
 export const emptyRow=(id:string):ReviewRow=>({id,mark:'none',blur:'auto',eyes:'auto'});
 export const markLabels:Record<Mark,string>={none:'未标记',keep:'保留',reject:'淘汰'};
@@ -62,6 +62,97 @@ export function reviewMatches(scope:string,photo:Photo,row:ReviewRow|undefined,l
   if(scope==='unknownEyes')return !!e&&row?.eyes!=='flag'&&row?.eyes!=='clear'&&eyes.unknown.length>0;
   return !!(flaggedEyes||row?.blur==='flag'||row?.blur!=='clear'&&(quality?.blur==='face'||quality?.blur==='image')||quality?.over||quality?.under);
 }
+export type SessionBoundaries=ReadonlyMap<string,'split'|'join'>;
+export type CaptureSession={id:string;label:string;photos:Photo[];timed:boolean};
+export function captureSessions(photos:Photo[],minutes=30,boundaries?:SessionBoundaries):CaptureSession[]{
+  const folders=new Map<string,{photo:Photo;time?:number}[]>(),sessions:CaptureSession[]=[];
+  for(const photo of photos){
+    const key=folderOf(photo.path).toLowerCase();
+    if(!folders.has(key))folders.set(key,[]);
+    folders.get(key)!.push({photo,time:captureTime(photo)});
+  }
+  for(const group of folders.values()){
+    group.sort((a,b)=>(a.time??Infinity)-(b.time??Infinity));
+    let part:CaptureSession|undefined,end:number|undefined;
+    for(const {photo,time} of group){
+      const boundary=boundaries?.get(photo.id);
+      if(!part||(time===undefined)!==(end===undefined)||boundary==='split'||
+          (boundary!=='join'&&time!==undefined&&end!==undefined&&time-end>=minutes*60*1000)){
+        const label=(time===undefined?'无时间 · 按目录':String(photo.dateTaken).slice(0,16))+' · '+folderOf(photo.path);
+        part={id:photo.id,label,photos:[],timed:time!==undefined};
+        sessions.push(part);
+      }
+      part.photos.push(photo);end=time;
+    }
+  }
+  return sessions;
+}
+
+// A shortlist for inspection only. Never mark, reject or edit photos here.
+export function sessionPicks(parts:CaptureSession[],rows:ReviewRows,level:number){
+  return parts.flatMap(part=>{
+    const eligible=part.photos.filter(p=>{
+      const row=rows[p.id];
+      if(row?.mark==='reject')return false;
+      if(row?.mark==='keep')return true;
+      const e=evidenceFor(p,row);
+      return !!e&&e.detection!=='pending'&&e.detection!=='unavailable'&&!!qualityFor(e,level)&&!reviewMatches('flagged',p,row,level)&&
+        (row?.blur==='clear'||qualityFor(e,level)?.blur==='clear')&&
+        (!e.faceCount||row?.eyes==='clear'||eyesFor(e,level).state==='clear');
+    });
+    return eligible.sort((a,b)=>Number(rows[b.id]?.mark==='keep')-Number(rows[a.id]?.mark==='keep')||
+      (rows[b.id]?.evidence?.faceCount||0)-(rows[a.id]?.evidence?.faceCount||0)).slice(0,3);
+  });
+}
+
+// Compare automatic picks with decisions only after the user has made
+// them. The automatic ranking must not know marks or eye/blur overrides.
+export function auditPicks(parts:CaptureSession[],rows:ReviewRows,level:number){
+  const raw:ReviewRows={};
+  const undecided=new Set<string>();
+  for(const part of parts)for(const p of part.photos){
+    const e=evidenceFor(p,rows[p.id]);
+    if(!e||!qualityFor(e,level)||e.detection==='pending'||e.detection==='unavailable'){
+      undecided.add(p.id);continue;
+    }
+    const evidence={...e,faces:e.faces?.map(f=>({...f,manual:undefined}))};
+    if(qualityFor(e,level)?.blur==='unknown'||e.faceCount&&eyesFor(evidence,level).state==='unknown'){
+      undecided.add(p.id);continue;
+    }
+    raw[p.id]={...emptyRow(p.id),evidence};
+  }
+  const chosen=new Set(sessionPicks(parts,raw,level).map(p=>p.id));
+  const omitted:Photo[]=[],rejected:Photo[]=[];
+  let kept=0,known=0,pending=0;
+  for(const part of parts)for(const p of part.photos){
+    const m=rows[p.id]?.mark;
+    if(!m||m==='none')continue;
+    if(undecided.has(p.id)){pending++;continue;}
+    if(m==='keep'){kept++;if(!chosen.has(p.id))omitted.push(p);}
+    if(chosen.has(p.id)){known++;if(m==='reject')rejected.push(p);}
+  }
+  return {omitted,rejected,kept,known,pending};
+}
+
+// Audit the machine's original observations, before manual eyes/blur
+// overrides or keep-first ranking. Missing evidence is not a false reject.
+export function reviewDisagreements(photos:Photo[],rows:ReviewRows,level:number){
+  const kept:Photo[]=[],rejected:Photo[]=[],unknown:Photo[]=[];
+  for(const p of photos){
+    const row=rows[p.id];
+    if(!row||row.mark==='none')continue;
+    const e=evidenceFor(p,row),q=qualityFor(e,level);
+    if(!e||!q){unknown.push(p);continue;}
+    const auto=e.faces?{...e,faces:e.faces.map(f=>({...f,manual:undefined}))}:e;
+    const eyes=eyesFor(auto,level).state;
+    const flag=q.over||q.under||q.blur==='face'||q.blur==='image'||eyes==='suspect';
+    if(flag){if(row.mark==='keep')kept.push(p);}
+    else if(q.blur!=='clear'||(e.faceCount&&eyes!=='clear')||e.detection==='unavailable'||e.detection==='pending')unknown.push(p);
+    else if(row.mark==='reject')rejected.push(p);
+  }
+  return {kept,rejected,unknown,differences:[...kept,...rejected]};
+}
+
 function captureTime(p:Photo){
   const date=String(p.dateTaken||'').trim().replace(/^(\d{4}):(\d\d):(\d\d)/,'$1-$2-$3');
   const time=date?Date.parse(date):NaN;
@@ -112,8 +203,18 @@ function similarity(a:Frame,b:Frame):'fixed'|'reframed'|undefined{
 }
 
 export function burstGroups(photos:Photo[],rows:ReviewRows):Photo[][]{
+  const saved=new Map<string,Photo[]>();
   const buckets=new Map<string,Frame[]>();
   photos.forEach((p,index)=>{
+    const decision=rows[p.id]?.burst;
+    if(decision){
+      if(decision!=='alone'){
+        const id=decision.split('/')[0];
+        if(!saved.has(id))saved.set(id,[]);
+        saved.get(id)!.push(p);
+      }
+      return;
+    }
     const e=evidenceFor(p,rows[p.id]);
     if(!e || e.signature.length!==400)return;
     const f=frame(p,index,e);
@@ -142,5 +243,9 @@ export function burstGroups(photos:Photo[],rows:ReviewRows):Photo[][]{
       }
     }
   }
-  return groups.filter(g=>g.length>1).sort((a,b)=>a[0].index-b[0].index).map(g=>g.map(f=>f.photo));
+  // A temporarily missing member must never make its partner rejoin
+  // an unrelated automatic group. Keep the original selection order.
+  const fixed=[...saved.values()].filter(g=>g.length>1);
+  for(const g of fixed)g.sort((a,b)=>rows[a.id].burst!.localeCompare(rows[b.id].burst!));
+  return fixed.concat(groups.filter(g=>g.length>1).sort((a,b)=>a[0].index-b[0].index).map(g=>g.map(f=>f.photo)));
 }

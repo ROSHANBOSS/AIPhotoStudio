@@ -1,6 +1,7 @@
 import {loadFaceSkinReader,MaskBox} from './mask-detector';
 
 type Observed=MaskBox&{confidence:number;context:boolean;view:MaskBox};
+const smallPhotoScans=new WeakMap<HTMLImageElement,Map<string,Observed[]>>();
 const unit=(v:number)=>Math.max(0,Math.min(1,v));
 const center=(b:MaskBox)=>({x:b.x+b.w/2,y:b.y+b.h/2});
 function agreement(a:MaskBox,b:MaskBox){
@@ -43,7 +44,7 @@ function regions(skin:Float32Array,hair:Float32Array,clothes:Float32Array,width:
 
 // Only propose an editable outline. Inferred points beyond the photographed frame must
 // never become eye/nose landmarks or unlock face reshaping.
-export async function findProfileOutlines(image:HTMLImageElement,alive:()=>boolean=()=>true):Promise<MaskBox[]>{
+export async function findProfileOutlines(image:HTMLImageElement,alive:()=>boolean=()=>true,fullSearch=true):Promise<MaskBox[]>{
   const iw=image.naturalWidth,ih=image.naturalHeight,short=Math.min(iw,ih);
   if(short<96)return [];
   const canvas=document.createElement('canvas');
@@ -59,10 +60,15 @@ export async function findProfileOutlines(image:HTMLImageElement,alive:()=>boole
   }
   if(!varies||!alive())return [];
   const reader=await loadFaceSkinReader();
+  const observations=smallPhotoScans.get(image)??new Map<string,Observed[]>();
+  if(short<256)smallPhotoScans.set(image,observations);
   const scan=(b:MaskBox)=>{
+    const key=JSON.stringify(b),cached=observations.get(key);
+    if(cached)return cached;
     context.drawImage(image,b.x*iw,b.y*ih,b.w*iw,b.h*ih,0,0,192,192);
     let found:Observed[]=[];
     reader(canvas,(skin,hair,clothes,w,h)=>{found=regions(skin,hair,clothes,w,h,b,iw,ih);});
+    observations.set(key,found);
     return found;
   };
   const centered=(x:number,y:number,side:number)=>{
@@ -78,7 +84,10 @@ export async function findProfileOutlines(image:HTMLImageElement,alive:()=>boole
     if(match<0)seeds.push(b);
     else if((b.context&&!seeds[match].context)||(b.context===seeds[match].context&&b.confidence>seeds[match].confidence))seeds[match]=b;
   };
-  for(const frac of [1.7,.8,.46]){
+  // On small inputs the finest tiles enlarge fewer than 118 original pixels.
+  // Keep these available in the explicit missing-profile search.
+  const scales=!fullSearch&&short<256?[1.7,.8]:[1.7,.8,.46];
+  for(const frac of scales){
     const w=Math.min(1,short*frac/iw),h=Math.min(1,short*frac/ih);
     const cols=Math.min(8,1+Math.ceil((1-w)/(.75*w))),rows=Math.min(8,1+Math.ceil((1-h)/(.75*h)));
     for(let row=0;row<rows;row++)for(let col=0;col<cols;col++){

@@ -22,7 +22,7 @@ export function actionGroups(mode:ActionMode,controls:Control[],doc:PhotoDocumen
     if(mode==='person'){
       const face=person?.face,body=person?.body;
       if(face&&c.key.startsWith('portrait_p'+(face.index+1)+'_'))group='脸部调整';
-      else if(body&&(body.index===0?/^body_(shoulders|arms|waist|abdomen|hips|thighs|calves|legshape|leglength|proportion)$/.test(c.key):c.key.startsWith('body_p'+(body.index+1)+'_')))group='身体调整';
+      else if(body&&(body.index===0?/^body_(shoulders|arms|waist|abdomen|hips|thighs|calves|legshape|leglength|proportion|height)$/.test(c.key):c.key.startsWith('body_p'+(body.index+1)+'_')))group='身体调整';
       else continue;
     }
     if(!group||(mode==='color'&&['细节与降噪','光影'].includes(group))||(group==='3D LUT'&&lutLocked))continue;

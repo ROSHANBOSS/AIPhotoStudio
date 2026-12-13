@@ -13,8 +13,8 @@ namespace AIPhotoStudio
     internal static class Program
     {
         internal static string RegistryRoot;
-        internal const string Version = "0.5.1-dev.5";
-#if STABLE
+        internal const string Version = "0.5.1-dev.66";
+#if STABLE || PUBLIC_PORTABLE
         internal const string Channel = "stable";
 #else
         internal const string Channel = "development";
@@ -25,7 +25,7 @@ namespace AIPhotoStudio
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             string dataRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AIPhotoStudio", "Preview", "Data");
-#if STABLE
+#if STABLE || PUBLIC_PORTABLE
             dataRoot = Path.Combine(dataRoot, "0.5");
 #endif
             try
@@ -163,6 +163,15 @@ namespace AIPhotoStudio
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.IsZoomControlEnabled = false;
             core.SetVirtualHostNameToFolderMapping("studio.aiphoto.invalid", folder, CoreWebView2HostResourceAccessKind.Deny);
+#if !STABLE
+            try{
+                var images=new OverviewImages();
+                images.Attach(core,environment,Home);
+                bridge.Overview=images;
+            }
+            catch(NotImplementedException){ /* Older runtime, continue with PNG. */ }
+            catch(System.Runtime.InteropServices.COMException){ /* PNG does not require a resource filter. */ }
+#endif
             core.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs e) { if (e.Uri != Home) e.Cancel = true; };
             core.NewWindowRequested += delegate(object sender, CoreWebView2NewWindowRequestedEventArgs e) { e.Handled = true; };
             core.PermissionRequested += delegate(object sender, CoreWebView2PermissionRequestedEventArgs e) { e.State = CoreWebView2PermissionState.Deny; };
@@ -170,8 +179,14 @@ namespace AIPhotoStudio
             core.WebMessageReceived += async delegate(object sender, CoreWebView2WebMessageReceivedEventArgs e)
             {
                 if (closing || e.Source != Home) return;
-                string response = await bridge.Receive(e.WebMessageAsJson);
-                if (!closing && !IsDisposed && core.Source == Home) core.PostWebMessageAsJson(response);
+                string frame=null;
+                string response = await bridge.Receive(e.WebMessageAsJson,url=>frame=url);
+                if (!closing && !IsDisposed && core.Source == Home){
+#if !STABLE
+                    if(frame!=null&&bridge.Overview!=null)bridge.Overview.Share(core,environment,frame);
+#endif
+                    core.PostWebMessageAsJson(response);
+                }
             };
             core.Navigate(Home);
         }

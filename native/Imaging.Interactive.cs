@@ -49,6 +49,11 @@ namespace AIPhotoStudio
                         if(started!=generation)return surface;
                         surfaces[stage]=surface;keys[stage]=key;access[stage]=++clock;
                         if(fullSize)TrimTo(FullViewportCacheBytes);
+#if !STABLE
+                        // Stage 1 and 2 often point at the same immutable bitmap.
+                        // Count each surface once and cap the entire overview cache.
+                        else if(maxPreviewPixels>1024*1024)TrimTo(64L*1024*1024);
+#endif
                     }
                 return surface;
             }

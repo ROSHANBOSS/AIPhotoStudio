@@ -119,6 +119,9 @@ namespace AIPhotoStudio
             int error;
             return new Handle(Cl.clCreateBuffer(runtime.Context.Pointer, flags, Bytes(elements), IntPtr.Zero, out error), error, Cl.clReleaseMemObject);
         }
+#if GPU_FAULT_TESTS
+        internal static int SimulatedReadFailure;
+#endif
         internal bool TryApply(ushort[] source, int pixelCount)
         {
             if (failed) return false;
@@ -128,6 +131,9 @@ namespace AIPhotoStudio
                 Check(Cl.clEnqueueWriteBuffer(queue.Pointer, pixels.Pointer, 1, IntPtr.Zero, size, source, 0, IntPtr.Zero, IntPtr.Zero));
                 Check(Cl.clEnqueueNDRangeKernel(queue.Pointer, kernel.Pointer, 1, IntPtr.Zero, new[]{new IntPtr(pixelCount)}, IntPtr.Zero, 0, IntPtr.Zero, IntPtr.Zero));
                 Check(Cl.clEnqueueReadBuffer(queue.Pointer, pixels.Pointer, 1, IntPtr.Zero, size, staging, 0, IntPtr.Zero, IntPtr.Zero));
+#if GPU_FAULT_TESTS
+                if (SimulatedReadFailure>0 && --SimulatedReadFailure==0) Check(-5);
+#endif
                 System.Buffer.BlockCopy(staging, 0, source, 0, size.ToInt32());
                 Interlocked.Increment(ref processed);
                 return true;

@@ -1,16 +1,17 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {BodyPerson, Snapshot, invoke, messageOf} from './model';
+import {BodyPerson, Preview, Snapshot, invoke, messageOf} from './model';
 import {decodeBodyInput, detectBody} from './body-detector';
 import {PeopleChoices,usePeople} from './people';
 import {PersonSearchControls} from './person-search';
 import {VisionModelStatus} from './vision-model';
 
 type BodyProps = {
-  people:BodyPerson[]; selected?:number; disabled:boolean;searching:boolean;
+  image?:Preview;people:BodyPerson[]; selected?:number; disabled:boolean;searching:boolean;
+  onWaist?:()=>void; onGuard?:()=>void;
   photoId:string; revision:number; onSaved:(snapshot:Snapshot)=>void; onAuto:(index:number)=>Promise<void>;
 };
 
-export function BodyPanel({photoId, revision, people, selected, disabled, searching, onSaved, onAuto}:BodyProps) {
+export function BodyPanel({photoId, revision, image, people, selected, disabled, searching, onSaved, onAuto, onWaist, onGuard}:BodyProps) {
   const [busy, setBusy]=useState(false);
   const [modelReady,setModelReady]=useState(false);
   const [feedback, setFeedback]=useState('');
@@ -22,6 +23,7 @@ export function BodyPanel({photoId, revision, people, selected, disabled, search
   useEffect(()=>{setFeedback('');},[photoId,revision]);
   const subject=people.find(p=>p.index===selected);
   const selection=usePeople();
+  const waistHidden=!!subject&&subject.available.length>0&&!subject.available.some(k=>k.endsWith('_waist'));
   async function recognize(automatic=false,fine=false) {
     if(busy||disabled)return;
     if(automatic&&subject){await onAuto(subject.index);return;}
@@ -61,8 +63,25 @@ export function BodyPanel({photoId, revision, people, selected, disabled, search
     </div>
     <p role="status" aria-live="polite">{feedback||status}</p>
     {unlocated.id===photoId && unlocated.faces.length>0&&<p className="body-scope">从左数第 {unlocated.faces.join('、')} 张脸的肩躯定位不足，无法单独进行人体美型。</p>}
-    <PeopleChoices view="body" disabled={disabled||busy||searching} manage/>
+    <PeopleChoices view="body" image={image} disabled={disabled||busy||searching} manage/>
     {subject&&<p className="body-scope">{selection.active?'当前选择人物 '+(selection.active.index+1)+'。':''}
-      {subject.available.length===0?'可见部位不足，请选择其他人物。':subject.available.length<10?'仅显示能可靠定位的部位。':'可按部位微调。'}</p>}
+      {subject.available.length===0?'可见部位不足，请选择其他人物。':subject.available.length<18?'仅显示能可靠定位的部位。':'可按部位微调。'}</p>}
+    {subject?.waistAccess&&<p className="body-scope">{{
+      seatedOcclusion:'坐姿下两侧腰线均被遮挡，收腰已停用。仍可调整已定位的肩臂。',
+      sleeveOcclusion:'两侧垂袖与腰间衣料连成一片，无法辨认腰线。仍可单独调整肩臂。',
+      belowArms:'收腰范围在交叉前臂下方露出的衣缘。',
+      covered:'手臂遮住两侧外腰。可观察袖间露出的衣缘或敞开衣襟，袖子外侧保持原位。',
+      right:'画面左侧手臂贴腰，收腰主要作用于画面右侧露出的衣缘。',
+      left:'画面右侧手臂贴腰，收腰主要作用于画面左侧露出的衣缘。'
+    }[subject.waistAccess]}</p>}
+    {waistHidden&&onWaist&&<>
+      <p className="body-scope">若仍有一段衣缘清晰可见，可先保护遮挡物，再沿露出的部分画线。</p>
+      <div className="body-actions">
+        {onGuard&&<button type="button" disabled={disabled||busy||searching} onClick={onGuard}>保护遮挡物</button>}
+        <button type="button" disabled={disabled||busy||searching} onClick={onWaist}>标记可见衣缘</button>
+      </div>
+    </>}
+    {subject?.available.some(key=>key.endsWith('_height'))&&<p className="body-scope">整体增高适用于单人全身照。头肩上移，脚底不动，背景随同一高度移动。靠近画框的头顶可能被裁去少许。</p>}
+    {subject?.available.some(key=>key.endsWith('_profile_posture'))&&<p className="body-scope">从侧面略微收回前探的头肩，舒展上背，骨盆保持原位。</p>}
   </div>;
 }

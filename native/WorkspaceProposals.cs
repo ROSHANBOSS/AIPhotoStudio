@@ -19,7 +19,7 @@ namespace AIPhotoStudio
 
         private static string ChoiceFor(string key)
         {
-            if (key.StartsWith("curve_",StringComparison.Ordinal) ||
+            if (key.StartsWith("curve_",StringComparison.Ordinal) || key.StartsWith("knot_",StringComparison.Ordinal) ||
                 key.StartsWith("grade_",StringComparison.Ordinal) && (key.EndsWith("_hue") || key.EndsWith("_sat")))
                 return key.Substring(0,key.LastIndexOf('_'));
             return key;

@@ -85,16 +85,16 @@ namespace AIPhotoStudio
             if(drive.DriveType!=DriveType.Fixed&&drive.DriveType!=DriveType.Removable)return false;
             return OriginalAvailability(record,token)==Availability.Connected;
         }
-        internal object ExportLibrary(string destination,CancellationToken token,long byteLimit=ArchiveLimit)
+        internal object ExportLibrary(string destination,CancellationToken token,long byteLimit=ArchiveLimit,string project=null,string stamp=null)
         {
             string channel=Path.GetDirectoryName(Path.GetDirectoryName(databasePath));
-            return PackLibrary(channel,destination,token,byteLimit,path=>{lock(gate)db.Transaction(true,delegate{WorkspaceDb.Backup(databasePath,path);return true;});});
+            return PackLibrary(channel,destination,token,byteLimit,path=>{lock(gate)db.Transaction(true,delegate{WorkspaceDb.Backup(databasePath,path);return true;});},project,stamp);
         }
         internal void CopyOtherChannel(string source,string destination,CancellationToken token)
         {
             CopyLibraryDirectory(source,destination,false,null,token);
         }
-        private static object PackLibrary(string channel,string destination,CancellationToken token,long byteLimit,Action<string> snapshot)
+        private static object PackLibrary(string channel,string destination,CancellationToken token,long byteLimit,Action<string> snapshot,string project,string stamp)
         {
             destination=Path.GetFullPath(destination);
             if(File.Exists(destination)||Directory.Exists(destination))throw new IOException("请选择新的图库包文件名。");
@@ -106,7 +106,10 @@ namespace AIPhotoStudio
             {
                 snapshot(dbCopy);
                 long photos;long totalBytes=0;
-                using(var copy=new WorkspaceDb(dbCopy,false)){copy.Run("PRAGMA trusted_schema=OFF");DropMachineSettings(copy);photos=(long)copy.Scalar("SELECT count(*) FROM photos");}
+                Dictionary<string,string> carry;
+                using(var copy=new WorkspaceDb(dbCopy,false)){copy.Run("PRAGMA trusted_schema=OFF");DropMachineSettings(copy);
+                    carry=copy.Transaction(true,delegate{return CarryOriginals(copy,project,stamp,token);});
+                    photos=(long)copy.Scalar("SELECT count(*) FROM photos");}
                 using(var output=new FileStream(zipPath,FileMode.CreateNew,FileAccess.Write,FileShare.None))
                 using(var zip=new ZipArchive(output,ZipArchiveMode.Create))
                 {
@@ -135,7 +138,9 @@ namespace AIPhotoStudio
                         if((long)copy.Scalar("PRAGMA user_version")>=17)foreach(var row in copy.Rows("SELECT DISTINCT asset FROM managed_originals")){
                             string asset=(string)row[0];
                             if(!Regex.IsMatch(asset,AssetPattern))throw new InvalidDataException("图库内的原片副本校验失败。");
-                            PlainEntry(Path.Combine(channel,"Originals"));add(asset,Path.Combine(channel,asset));
+                            string original;
+                            if(carry.TryGetValue(asset,out original))add(asset,original);
+                            else {PlainEntry(Path.Combine(channel,"Originals"));add(asset,Path.Combine(channel,asset));}
                         }
                         CheckResources(copy,new HashSet<string>(hashes.Keys),token);
                     }

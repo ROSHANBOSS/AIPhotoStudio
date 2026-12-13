@@ -147,8 +147,8 @@ namespace AIPhotoStudio
                 else {
                     var samples=Imaging.Render(photo.Path,FrameGeometry.SourceValues(photo.Values),SetMatchRegions.SampleSize(areas),closing.Token);
                     session.Regions=areas.ToDictionary(a=>a.Role,a=>new SetMatchRegions.Samples(samples,a));
-                    var skin=areas.FirstOrDefault(a=>a.Role=="skin"||a.Role=="hair");
-                    if(skin!=null&&(session.Suggested||skin.Hair!=null)){
+                    var skin=areas.FirstOrDefault(a=>a.Role!="background");
+                    if(skin!=null&&(session.Suggested||skin.Role!="skin")){
                         var detail=samples;
                         if(SetMatchRegions.SampleSize(areas)<960)detail=Imaging.Render(photo.Path,FrameGeometry.SourceValues(photo.Values),960,closing.Token);
                         session.ReferenceDetail=(string)EncodeFrame(SetMatchRegions.Detail(detail,skin),false,closing.Token)["image"];
@@ -192,7 +192,7 @@ namespace AIPhotoStudio
                     }else{
                         row.MaskSource=Hash64(digest);
                         row.Patch=new Dictionary<string,double>();
-                        row.NeedsPreview=areas.Any(a=>a.Hair!=null)||session.Suggested||Object.Equals(args.ContainsKey("suggested")?args["suggested"]:null,true);
+                        row.NeedsPreview=areas.Any(a=>a.Hair!=null||a.Role=="lip"||a.Role=="sky")||session.Suggested||Object.Equals(args.ContainsKey("suggested")?args["suggested"]:null,true);
                         var goals=session.Regions;
                         if(Object.Equals(args.ContainsKey("onlyPaired")?args["onlyPaired"]:null,true))
                             goals=goals.Where(g=>areas.Any(a=>a.Role==g.Key)).ToDictionary(g=>g.Key,g=>g.Value);
@@ -237,7 +237,7 @@ namespace AIPhotoStudio
                 var before=EncodeFrame(Imaging.Render(photo.Path,photo.Values,480,closing.Token),false,closing.Token)["image"];
                 var after=EncodeFrame(Imaging.Render(photo.Path,values,480,closing.Token,draft),false,closing.Token)["image"];
                 object detail=null;
-                var skin=row.NeedsPreview?row.Layers.FirstOrDefault(l=>l.Area.Role=="skin"||l.Area.Role=="hair"):null;
+                var skin=row.NeedsPreview?row.Layers.FirstOrDefault(l=>l.Area.Role!="background"):null;
                 if(skin!=null){
                     var current=Imaging.Render(photo.Path,FrameGeometry.SourceValues(photo.Values),960,closing.Token);
                     var proposed=Imaging.Render(photo.Path,FrameGeometry.SourceValues(values),960,closing.Token,draft);

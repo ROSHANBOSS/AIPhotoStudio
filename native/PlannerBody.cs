@@ -9,11 +9,19 @@ namespace AIPhotoStudio
     public static partial class Planner
     {
         private static readonly Dictionary<string,string> BodyWords = new Dictionary<string,string> {
-            {"body_shoulders","肩宽|收肩|宽肩|肩膀|肩部|窄肩"}, {"body_arms","手臂|胳膊|瘦臂"},
+            {"body_shoulders","肩宽|收肩|宽肩|肩膀|肩部|窄肩"}, {"body_arms","(?<!左)(?<!右)手臂|(?<!左)(?<!右)胳膊|瘦臂"},
             {"body_waist","瘦腰|收腰|腰围|腰部|腰身"}, {"body_abdomen","腹部|收腹|小腹|肚子"},
-            {"body_hips","臀部|收臀|臀围|臀型"}, {"body_thighs","大腿"}, {"body_calves","小腿"},
+            {"body_hips","臀部|收臀|臀围|臀型"}, {"body_thighs","(?<!左)(?<!右)大腿"}, {"body_calves","小腿"},
             {"body_legshape","腿型|腿形"}, {"body_leglength","腿长|长腿|拉长.{0,3}腿|腿.{0,2}拉长"},
-            {"body_proportion","腰线|身材比例|身体比例|上下身比例"}
+            {"body_proportion","腰线|身材比例|身体比例|上下身比例"},
+            {"body_shoulder_slope","肩线倾斜|肩斜|肩线角度"}, {"body_posture","上身侧倾|躯干侧倾"},
+#if !STABLE
+            {"body_profile_posture","侧身胸背舒展|胸背舒展|舒展胸背|侧身含胸"},
+            {"body_height","整体增高|等比增高|身材增高|全身增高"},
+#endif
+            {"body_left_arm","左臂|左手臂|左胳膊"}, {"body_right_arm","右臂|右手臂|右胳膊"},
+            {"body_left_thigh","左大腿"}, {"body_right_thigh","右大腿"},
+            {"body_hand_tone","手背明暗|手背提亮"}, {"body_cloth_crease","衣物折痕|衣服折痕|衣物褶皱"}
         };
 
         private static bool TryBodyPlan(string text,string scope,Dictionary<string,double> values,string[] locked,
@@ -74,6 +82,12 @@ namespace AIPhotoStudio
                     if(!BodyAssets.CanAdjust(values,key))throw new InvalidOperationException("所选人物的这个部位没有可靠入镜，请选择面板中可见的部位。");
                     double current=values[key];
                     double next=reset?0:absolute || (number.Success&&!stronger&&!reverse)?amount:current+(reverse?-Math.Abs(amount):amount);
+                    if(BodyEdits.BaseKey(key)=="body_cloth_crease" && next<0)
+                        throw new ArgumentException("衣物折痕减淡的可调范围为 0 至 100。");
+                    if(BodyEdits.BaseKey(key)=="body_height" && next<0)
+                        throw new ArgumentException("整体增高的可调范围为 0 至 100。");
+                    if(BodyEdits.BaseKey(key)=="body_profile_posture" && next<0)
+                        throw new ArgumentException("侧身胸背舒展的可调范围为 0 至 100。");
                     if(!Finite(next)||next < -100 || next > 100 || next!=Math.Truncate(next))throw new ArgumentException("人体美型参数需要 -100 至 100 范围内的整数。");
                     if(next!=current)changes[key]=next;
                 }

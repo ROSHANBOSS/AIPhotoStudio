@@ -2,6 +2,7 @@ import React,{useEffect,useRef,useState} from 'react';
 import {invoke,messageOf,Photo,Snapshot} from './model';
 import {draftLabel} from './editing-drafts';
 import {Modal} from './widgets';
+import type {RestoreOptions} from './version-diff';
 import {VersionCompare} from './version-compare';
 
 async function importFile(file:File){
@@ -65,15 +66,15 @@ export function ExplorerIntake({blocked,preview,accept}:{blocked:boolean;preview
     <button className="secondary small" onClick={()=>void open()}>放弃未应用预览并打开</button>
     <button className="secondary small" onClick={()=>void invoke('explorerDismiss').then(peek)}>继续当前编辑</button></div>;
 }
-export function PhotoVersions({photo,photos,busy,save,select,close}:{photo:Photo;photos:Photo[];busy:boolean;save:(name:string,rename:boolean)=>Promise<boolean>;select:(p:Photo)=>void;close:()=>void}){
+export function PhotoVersions({photo,photos,busy,save,select,close,options}:{options:RestoreOptions;photo:Photo;photos:Photo[];busy:boolean;save:(name:string,rename:boolean)=>Promise<boolean>;select:(p:Photo)=>void;close:()=>void}){
   const [name,setName]=useState('');
-  const [compare,setCompare]=useState(false),versions=photos.filter(p=>p.originalId===photo.originalId);
+  const [blind,setBlind]=useState(false),[compare,setCompare]=useState(false),versions=photos.filter(p=>p.originalId===photo.originalId);
   return <Modal title="照片版本" close={close} className={compare?'version-comparison':''}>
-    <p>每个版本独立保存构图、蒙版和历史，共用同一张原片。</p>
-    {versions.length>1&&<button className="secondary small" aria-expanded={compare} onClick={()=>setCompare(!compare)}>并排比较两个版本</button>}
-    {compare&&versions.length>1&&<VersionCompare versions={versions} current={photo} edit={p=>p.id===photo.id?close():select(p)}/>}
-    <div className="button-line">{photos.filter(p=>p.originalId===photo.originalId).map(p=><button className="secondary small" disabled={busy||p.id===photo.id} key={p.id} onClick={()=>select(p)}><span translate="no">{String(p.versionName||p.name)}</span></button>)}</div>
+    {!compare&&<p>每个版本独立保存构图、蒙版和历史，共用同一张原片。</p>}
+    {versions.length>1&&<button className="secondary small" aria-expanded={compare} onClick={()=>{setBlind(false);setCompare(!compare);}}>{compare?'返回版本管理':'并排比较两个版本'}</button>}
+    {compare&&versions.length>1&&<VersionCompare options={options} blind={blind} setBlind={setBlind} versions={versions} current={photo} edit={p=>p.id===photo.id?close():select(p)}/>}
+    {!compare&&<><div className="button-line">{photos.filter(p=>p.originalId===photo.originalId).map(p=><button className="secondary small" disabled={busy||p.id===photo.id} key={p.id} onClick={()=>select(p)}><span translate="no">{String(p.versionName||p.name)}</span></button>)}</div>
     <label>版本名称<input maxLength={64} value={name} onChange={e=>setName(e.target.value)}/></label><div className="button-line">
     <button className="primary" disabled={busy||!name.trim()} onClick={()=>void save(name,false)}>从当前效果新建版本</button>
-    <button className="secondary" disabled={busy||!name.trim()} onClick={()=>void save(name,true)}>重命名当前版本</button></div></Modal>;
+    <button className="secondary" disabled={busy||!name.trim()} onClick={()=>void save(name,true)}>重命名当前版本</button></div></>}</Modal>;
 }

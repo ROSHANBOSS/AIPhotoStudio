@@ -61,7 +61,14 @@ namespace AIPhotoStudio
                     {
                         int i=row*w+x,p=i*4;
                         double mask=coverage(x,top+row);
-                        long weight=(long)Math.Round(mask*pixels[p+3]);
+                        // Mixed boundary pixels carry foreground colour and
+                        // must contribute less to the out-of-focus plane.
+#if !STABLE
+                        double donor=mask*(.25+.75*mask);
+#else
+                        double donor=mask;
+#endif
+                        long weight=(long)Math.Round(donor*pixels[p+3]);
                         weights[i]=(float)mask;
                         for(int c=0;c<3;c++)data[p+c]=pixels[p+c]*weight;
                         data[p+3]=weight;

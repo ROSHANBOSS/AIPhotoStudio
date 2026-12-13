@@ -19,6 +19,7 @@ namespace AIPhotoStudio
         private readonly string databasePath;
         private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024, RecursionLimit = 32 };
         private readonly Dictionary<string, ControlSpec> controls;
+        private readonly ControlSpec[] optionalControls;
         private readonly string catalogSession=NewId();
         private string issuedCatalogToken;
         private long snapshotOrder;
@@ -39,6 +40,7 @@ namespace AIPhotoStudio
         {
             if (String.IsNullOrWhiteSpace(dataDirectory)) throw new ArgumentException("请指定本地数据目录。");
             controls = Imaging.Controls.ToDictionary(c => c.key, StringComparer.Ordinal);
+            optionalControls=controls.Values.Where(OptionalNeutral).ToArray();
             string projects = Path.Combine(WorkspacePaths.Full(dataDirectory), "Projects");
             Directory.CreateDirectory(WorkspacePaths.ForIO(projects));
             databasePath = Path.Combine(projects, "studio.sqlite3");
@@ -281,7 +283,7 @@ namespace AIPhotoStudio
 
         private static bool OptionalNeutral(ControlSpec control)
         {
-            if(PersonalRetouch.IsNewControl(control.key))return true;
+            if(PersonalRetouch.IsNewControl(control.key)||V40Control(control.key))return true;
             if(control.key==CameraRawModes.FrameKey || FrameGeometry.IsKey(control.key))return true;
             return control.group==PortraitControls.ResourceGroup || (control.initial == 0 && (control.group == "LUT 资源" || control.group == "3D LUT" ||
                 control.group == "人脸区域" || control.group == "人像")) ||
@@ -292,8 +294,8 @@ namespace AIPhotoStudio
         private Dictionary<string,double> StoredValues(string serialized)
         {
             var values=json.Deserialize<Dictionary<string,double>>(serialized);
-            foreach(ControlSpec control in controls.Values)
-                if(OptionalNeutral(control) && !values.ContainsKey(control.key)) values.Add(control.key,control.initial);
+            foreach(ControlSpec control in optionalControls)
+                if(!values.ContainsKey(control.key))values.Add(control.key,control.initial);
             return values;
         }
 
@@ -314,13 +316,17 @@ namespace AIPhotoStudio
 
         private State Current(string id)
         {
-            List<object[]> rows = db.Rows("SELECT p.revision,p.cursor,p.engine,h.parameters,h.locks FROM photos p JOIN history h ON h.photo_id=p.id AND h.seq=p.cursor WHERE p.id=? AND p.id NOT IN (SELECT photo_id FROM removed_photos)", id);
+            List<object[]> rows = db.Rows("SELECT p.revision,p.cursor,p.engine,h.parameters,h.locks,p.path FROM photos p JOIN history h ON h.photo_id=p.id AND h.seq=p.cursor WHERE p.id=? AND p.id NOT IN (SELECT photo_id FROM removed_photos)", id);
             if (rows.Count != 1) throw new KeyNotFoundException("找不到照片的当前编辑版本。");
             object[] row = rows[0];
+            var values=StoredValues((string)row[3]);
+#if !STABLE
+            BodyAssets.CheckSleeveCoverage(values,(string)row[5]);
+#endif
             return new State
             {
                 Id = id, Revision = (long)row[0], Cursor = Convert.ToInt32(row[1]), Engine = (string)row[2],
-                Values = StoredValues((string)row[3]),
+                Values = values,
                 Locks = new HashSet<string>(json.Deserialize<string[]>((string)row[4]), StringComparer.Ordinal)
             };
         }
@@ -446,6 +452,30 @@ namespace AIPhotoStudio
             else db.Run("UPDATE projects SET name=?,name_key=? WHERE id=?", name, key, id);
         }
 
+#if !STABLE
+        // A repeated drag, undo or photo switch reads the same change payloads.
+        // Cache only small payloads, key by exact content, and keep mutable
+        // response arrays separate even when multiple entries share a value.
+        private readonly Dictionary<string,string[]> changeKeys = new Dictionary<string,string[]>(StringComparer.Ordinal);
+        private readonly Queue<string> keyOrder = new Queue<string>();
+#endif
+        private string[] HistoryKeys(string payload)
+        {
+#if !STABLE
+            if(payload.Length<=256){
+                string[] keys;
+                if(!changeKeys.TryGetValue(payload,out keys)){
+                    keys=json.Deserialize<Dictionary<string,double>>(payload).Keys.ToArray();
+                    if(keyOrder.Count>=128)changeKeys.Remove(keyOrder.Dequeue());
+                    keyOrder.Enqueue(payload);
+                    changeKeys.Add(payload,keys);
+                }
+                return (string[])keys.Clone();
+            }
+#endif
+            return json.Deserialize<Dictionary<string,double>>(payload).Keys.ToArray();
+        }
+
         private object Document(State s)
         {
             List<object> history = new List<object>();
@@ -453,7 +483,7 @@ namespace AIPhotoStudio
             var redoCounts=new Dictionary<string,int>(StringComparer.Ordinal);
             foreach (object[] h in db.Rows("SELECT seq,entry_id,label,origin,stamp,changes,operation FROM history WHERE photo_id=? ORDER BY seq", s.Id))
             {
-                string[] changed=json.Deserialize<Dictionary<string,double>>((string)h[5]).Keys.ToArray();
+                string[] changed=HistoryKeys((string)h[5]);
                 string operation=(string)h[6];
                 if((long)h[0]<=s.Cursor)
                     foreach(string key in changed)
@@ -489,8 +519,11 @@ namespace AIPhotoStudio
 
         private void WriteFrame(string id, int seq, string label, string source, string when, string operation, Dictionary<string, double> values, HashSet<string> locks, Dictionary<string, double> changes)
         {
+            // Portrait slider defaults are restored by StoredValues for old and new history rows.
+            // Keep requests, locks and changes explicit even when a slider returns to zero.
+            var stored=values.Where(p=>p.Value!=0||!p.Key.StartsWith("portrait_p",StringComparison.Ordinal)).ToDictionary(p=>p.Key,p=>p.Value);
             db.Run("INSERT INTO history(photo_id,seq,entry_id,label,origin,stamp,operation,parameters,locks,changes) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                id, seq, NewId(), label, source, when, operation, json.Serialize(values), json.Serialize(OrderedLocks(locks)), json.Serialize(changes));
+                id, seq, NewId(), label, source, when, operation, json.Serialize(stored), json.Serialize(OrderedLocks(locks)), json.Serialize(changes));
             if(seq>0) IndexEditFrame(id,seq,values);
         }
 

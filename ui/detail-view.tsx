@@ -4,13 +4,27 @@ import {clamp,invoke,Preview,messageOf} from './model';
 type Box={x:number;y:number;width:number;height:number};
 type Tile=Box&{image:string};
 
-export function ViewNavigator({image,width,height,stage,pan,move}:{image:string;width:number;height:number;
+export function ViewNavigator({main,image,width,height,stage,pan,move}:{main:{current:HTMLImageElement|null};image:string;width:number;height:number;
   stage:{w:number;h:number};pan:{x:number;y:number};move:(x:number,y:number)=>void}){
   const map=useRef<HTMLSpanElement>(null),pointer=useRef<number|null>(null);
   const x=.5-pan.x/width,y=.5-pan.y/height;
   const left=clamp(x-stage.w/(2*width),0,1),right=clamp(x+stage.w/(2*width),0,1);
   const top=clamp(y-stage.h/(2*height),0,1),bottom=clamp(y+stage.h/(2*height),0,1);
   const scale=Math.min(136/width,90/height);
+  const miniature=useRef<HTMLCanvasElement>(null);
+  const density=window.devicePixelRatio||1;
+  const w=Math.max(1,Math.round(width*scale*density)),h=Math.max(1,Math.round(height*scale*density));
+  // Reuse the canvas photo's decoded pixels. Reassigning a full-size data URL
+  // to a second DOM image for a 136 px navigator duplicates the browser work.
+  React.useLayoutEffect(()=>{
+    const photo=main.current,ctx=miniature.current?.getContext('2d');
+    if(!photo||!ctx)return;
+    let live=true;
+    photo.decode().then(()=>{
+      if(live&&main.current===photo&&photo.isConnected)ctx.drawImage(photo,0,0,w,h);
+    }).catch(()=>{/* A replacement frame can cancel the preceding decode. */});
+    return ()=>{live=false;ctx.clearRect(0,0,w,h);};
+  },[main,image,w,h]);
   function point(e:React.PointerEvent<HTMLButtonElement>){
     const r=map.current?.getBoundingClientRect();if(!r||!r.width||!r.height)return;
     move(clamp((e.clientX-r.left)/r.width,0,1),clamp((e.clientY-r.top)/r.height,0,1));
@@ -26,7 +40,7 @@ export function ViewNavigator({image,width,height,stage,pan,move}:{image:string;
       if(!dx&&!dy)move(.5,.5);else move(clamp(x+dx*(right-left)/2,0,1),clamp(y+dy*(bottom-top)/2,0,1));
     }}>
     <span ref={map} className="view-map-image" style={{width:Math.max(1,width*scale),height:Math.max(1,height*scale)}}>
-      <img alt="" draggable={false} src={image}/>
+      <canvas aria-hidden="true" ref={miniature} width={w} height={h} style={{width:'100%',height:'100%',display:'block'}}/>
       <span className="view-map-window" style={{left:left*100+'%',top:top*100+'%',width:(right-left)*100+'%',height:(bottom-top)*100+'%'}}/>
     </span>
   </button>;

@@ -7,7 +7,12 @@ import {usePeople} from './people';
 import {needsFaceTarget} from './english-commands';
 import {PersonSearchControls} from './person-search';
 
-export type ChatItem = {id: string; who: 'user' | 'assistant'; text: string};
+export type ChangeLink={key:string;label:string;before:number;after:number;anchors?:string;scope:'face'|'body'|'manual'|'details'};
+export type ChatItem = {id: string; who: 'user' | 'assistant'; text: string;changes?:ChangeLink[]};
+export function changeContext(values:Values,scope:ChangeLink['scope']){
+  if(scope!=='face'&&scope!=='body')return '';
+  return Array.from({length:5},(_,i)=>values[(scope==='face'?'portrait_ref':'body_ref')+i]||0).join('/');
+}
 export type StagedPlan = Plan & {groups:string[][]; selected:Values};
 type ReviewProps = {
   controls:Control[]; doc:PhotoDocument|null; busy:boolean; previewReady:boolean;
@@ -38,12 +43,15 @@ export function ProposalReview({plan,controls,doc,busy,previewReady,toggleGroup,
 }
 
 type Props = {
+  locate:(link:ChangeLink)=>void;restore:(link:ChangeLink)=>void;
   chat: ChatItem[]; pending: StagedPlan | null; generating: boolean;
   provider: string; configure?: () => void; send: (text: string, scope: string) => void;
   presetName:string;setPresetName:(name:string)=>void;duplicatePreset:boolean;confirmPreset:()=>void;
 } & ReviewProps;
-export function AiPanel({controls, doc, chat, pending, generating, busy, provider, configure, send, accept, cancel,previewReady,toggleGroup,presetName,setPresetName,duplicatePreset,confirmPreset}: Props) {
+export function AiPanel({locate,restore,controls, doc, chat, pending, generating, busy, provider, configure, send, accept, cancel,previewReady,toggleGroup,presetName,setPresetName,duplicatePreset,confirmPreset}: Props) {
   const [draft, setDraft] = useState('');
+  const [ask,setAsk]=useState('');
+  useEffect(()=>setAsk(''),[doc?.revision,doc?.photoId,pending]);
   const [scope, setScope] = useState('all');
   const bottom = useRef<HTMLDivElement>(null);
   const textInput = useRef<HTMLTextAreaElement>(null);
@@ -62,7 +70,23 @@ export function AiPanel({controls, doc, chat, pending, generating, busy, provide
         <h3>想怎样调整这张照片？</h3><p>{local?'本地指令可调整光影、色彩和预设。':'根据当前编辑参数生成调整提案。'}确认后会写入编辑历史。</p>
         <div className="prompts">{['压低高光','稍微提亮曝光','改成日系空气感'].map(p=><button key={p} disabled={!doc || generating || busy} onClick={()=>{setDraft(localize(p)); textInput.current?.focus();}}>{p}<Icon name="right" size={11}/></button>)}</div>
       </div>}
-      {chat.map(item=><div key={item.id} className={'chat-item '+item.who}><span>{item.who==='user'?'你':'助手'}</span><p translate={item.who==='user'?'no':undefined}>{item.text}</p></div>)}
+      {chat.map(item=><div key={item.id} className={'chat-item '+item.who}><span>{item.who==='user'?'你':'助手'}</span><p translate={item.who==='user'?'no':undefined}>{item.text}</p>
+        {doc&&item.changes?.map(row=>{
+          const {key,label,scope,anchors,after,before}=row;
+          const token=item.id+'/'+key;
+          const stale=anchors!==changeContext(doc.parameters,scope);
+          const c=controls.find(c=>c.key===key),locked=doc.locks.includes(key);
+          const disabled=stale||busy||generating||!!pending;
+          const allow=scope==='face'&&!!c&&!locked&&doc.parameters[key]!==after;
+          return <div className="chat-change" data-key={key} key={key}>
+            <button type="button" disabled={disabled} onClick={()=>locate(row)}><span>{label}</span>
+              <b>{displayValue(before,c)} → {displayValue(after,c)}</b></button>
+            {stale?<small>定位已更新，请重新选择人物。</small>:locked?<small>当前已锁定</small>:allow&&
+              <button type="button" disabled={disabled} onClick={()=>{if(ask===token){setAsk('');restore(row);}else setAsk(token);}}>
+                {ask===token?'确认仅将此项改为 '+displayValue(after,c):'回到此值'}</button>}
+          </div>;
+        })}
+      </div>)}
       {generating&&<p className="ai-loading" role="status">正在生成参数提案…</p>}
       {pending?.action==='savePreset'&&<section className="proposal preset-proposal">
         <div className="proposal-head"><Icon name="save" size={15}/><b>保存预设确认</b></div>

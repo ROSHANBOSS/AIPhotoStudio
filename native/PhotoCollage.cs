@@ -52,7 +52,11 @@ namespace AIPhotoStudio
         private async Task<object> CollageAction(string method,Dictionary<string,object> args)
         {
             var list=args["cells"] as IList;
-            if(list==null||list.Count<2||list.Count>4)throw new ArgumentException("请选择 2 至 4 张照片。");
+            bool paper=false;
+#if !STABLE
+            paper=TextOf(args,"layout")=="print";
+#endif
+            if(list==null||list.Count<(paper?1:2)||list.Count>4)throw new ArgumentException("请选择 2 至 4 张照片。");
             var raw=list.Cast<object>().Select(Map).ToArray();
             var photos=raw.Select(work.SetPhotoAt).ToArray();
             if(photos.Select(p=>p.Id).Distinct().Count()!=photos.Length)throw new ArgumentException("请选择不同的照片或编辑版本。");
@@ -60,7 +64,12 @@ namespace AIPhotoStudio
             var y=raw.Select(m=>ExportCanvas.Fraction(m,"y")).ToArray();
             bool save=method=="collageExport";
             int size=ExportSettings.ReadInteger(args,"size",800,320,1600);
-            var boxes=PhotoCollage.Cells(TextOf(args,"layout"),photos.Length,save?size:192);
+            var boxes=paper?null:PhotoCollage.Cells(TextOf(args,"layout"),photos.Length,save?size:192);
+#if !STABLE
+            var page=paper?new PrintLayout(TextOf(args,"paper"),photos.Length,
+                ExportSettings.ReadInteger(args,"margin",5,0,20),ExportSettings.ReadInteger(args,"gap",3,0,12),
+                TextOf(args,"orientation")=="landscape",TextOf(args,"fit")=="pad",ExportSettings.ReadInteger(args,"bleed",0,0,3)):null;
+#endif
             var check=new Action(delegate{
                 foreach(var p in photos)work.CheckSetPhoto(p.Id,p.Revision);
                 work.EnsureNoPrivacyDrafts(photos.Select(p=>p.Id));
@@ -78,7 +87,13 @@ namespace AIPhotoStudio
                 }
             }
             using(var stop=CancellationTokenSource.CreateLinkedTokenSource(closing.Token)){
-                if(!save){if(collagePreviewJob!=null)collagePreviewJob.Cancel();collagePreviewJob=stop;}
+                // Restoring a crop can queue an identical debounced preview while
+                // the explicit face request is still reading its source.
+                bool autoPreview=!save;
+#if !STABLE
+                if(paper&&args.ContainsKey("focusCell"))autoPreview=false;
+#endif
+                if(autoPreview){if(collagePreviewJob!=null)collagePreviewJob.Cancel();collagePreviewJob=stop;}
                 try{return await Task.Run<object>(delegate{
                     var handles=new List<FileStream>();
                     try{
@@ -87,7 +102,23 @@ namespace AIPhotoStudio
                         var fingerprints=photos.Select(p=>BodyAssets.SourceDigest(p.Path)).ToArray();
                         if(save&&raw.Where((m,i)=>TextOf(m,"source")!=fingerprints[i]).Any())
                             throw new InvalidOperationException("原片已变化，请重新预览拼图。");
-                        var image=PhotoCollage.Compose(boxes,i=>Imaging.Render(photos[i].Path,photos[i].Values,save?0:1024,stop.Token),x,y,stop.Token);
+                        Func<int,BitmapSource> render=i=>Imaging.Render(photos[i].Path,photos[i].Values,save?0:1024,stop.Token);
+                        BitmapSource image;
+#if !STABLE
+                        // Use the edited, oriented and privacy-checked image for
+                        // positioning. Its full-frame landmarks never leave the UI.
+                        if(!save&&page!=null&&args.ContainsKey("focusCell")){
+                            int index=ExportSettings.ReadInteger(args,"focusCell",0,0,photos.Length-1);
+                            var cell=page.Cells[index];
+                            var photo=render(index);
+                            check();
+                            return new {preview=EncodeFrame(photo,false,stop.Token),source=fingerprints[index],
+                                aspect=(double)cell.Width/cell.Height};
+                        }
+                        if(page!=null)image=page.Render(render,x,y,save,stop.Token);
+                        else
+#endif
+                        image=PhotoCollage.Compose(boxes,render,x,y,stop.Token);
                         check();
                         if(!save)return new {preview=EncodeFrame(image,false,stop.Token),sources=fingerprints};
                         var info=Imaging.WriteOutput(photos[0].Path,target,()=>image,stop.Token,0,92,null,"srgb",null,f=>check());

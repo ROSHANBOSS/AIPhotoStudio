@@ -27,6 +27,8 @@ export function RelinkDialog({close, saved}:{close:()=>void; saved:(snapshot:Sta
   const [choices,setChoices]=useState<Record<number,Choice>>({});
   const [busy,setBusy]=useState(''), [error,setError]=useState(''), [coverage,setCoverage]=useState('');
   const [page,setPage]=useState(0);
+  const [scope,setScope]=useState<'all'|'review'|'unavailable'>('all');
+  const [query,setQuery]=useState('');
   const [pictures,setPictures]=useState<Record<number,{index:number;url:string}>>({});
   const [expanded,setExpanded]=useState<number|null>(null);
   function load(next:Plan,keep=false) {
@@ -35,10 +37,11 @@ export function RelinkDialog({close, saved}:{close:()=>void; saved:(snapshot:Sta
       const previous=keep?choices[row.row]:undefined;
       if(previous&&row.candidates.some(c=>c.index===previous.candidate&&['verified','manual'].includes(c.match)))
         picks[row.row]={candidate:previous.candidate, manual:false};
-      else if(!keep && row.suggested!=null) picks[row.row]={candidate:row.suggested,manual:false};
+      else if(!keep&&row.status==='exact'&&row.suggested!=null&&row.candidates.some(c=>c.index===row.suggested&&c.match==='verified'))
+        picks[row.row]={candidate:row.suggested,manual:false};
     }
     setChoices(picks); setPlan(next); setPictures({});
-    if(!keep){setPage(0);setExpanded(null);}
+    if(!keep){setPage(0);setExpanded(null);setScope('all');setQuery('');}
   }
   async function run(title:string, action:()=>Promise<void>) {
     if(busy)return;
@@ -80,7 +83,11 @@ export function RelinkDialog({close, saved}:{close:()=>void; saved:(snapshot:Sta
     if(file?.match==='manual'&&pictures[row.row]?.index!==file.index)inspect(row,file);
   }
   const entries=Object.entries(choices);
-  const needsReview=entries.some(([i,pick])=>plan?.rows[Number(i)]?.candidates.find(c=>c.index===pick.candidate)?.match==='manual'&&!pick.manual);
+  const indexed=new Map(plan?.rows.map(r=>[r.row,r]));
+  const needsReview=entries.some(([i,pick])=>{
+    const candidate=indexed.get(Number(i))?.candidates.find(c=>c.index===pick.candidate);
+    return !candidate||!(candidate.match==='verified'||candidate.match==='manual'&&pick.manual);
+  });
   const shared=entries.length!==new Set(entries.map(([,p])=>p.candidate)).size;
   function apply() {
     if(!plan||!entries.length||needsReview||shared)return;
@@ -91,7 +98,15 @@ export function RelinkDialog({close, saved}:{close:()=>void; saved:(snapshot:Sta
   }
   function cancelScan() {void invoke('relinkCancel').catch(e=>setError(messageOf(e)));}
   const exact=plan?.rows.filter(r=>r.status==='exact').length??0;
-  const pageCount=Math.ceil((plan?.rows.length??0)/pageSize);
+  const term=query.trim().toLowerCase();
+  const filtered=(plan?.rows??[]).filter(row=>{
+    if(scope==='review'&&row.status==='exact')return false;
+    if(scope==='unavailable'&&!['blocked','missing','different','occupied'].includes(row.status))return false;
+    return !term||row.path.toLowerCase().includes(term)||row.candidates.some(c=>c.path.toLowerCase().includes(term));
+  });
+  const pageCount=Math.ceil(filtered.length/pageSize),current=Math.max(0,Math.min(page,pageCount-1));
+  const shown=filtered.slice(current*pageSize,(current+1)*pageSize);
+  const hidden=entries.length-shown.filter(r=>choices[r.row]).length;
   return <Modal title="找回原片" className="relink-dialog" close={()=>{if(!busy)close();else if(busy==='正在扫描文件夹')cancelScan();}}>
     <p className="dialog-note">选择搬移后的文件夹，程序会在其中及子文件夹查找原片。核对后确认，即可让原有编辑、蒙版和项目继续引用这些照片。</p>
     <div className="button-line relink-tools">
@@ -106,13 +121,24 @@ export function RelinkDialog({close, saved}:{close:()=>void; saved:(snapshot:Sta
         {plan.skipped>0&&' 有 '+plan.skipped+' 个文件、文件夹或链接未读取，请复核匹配结果。'}</p>
       {plan.rows.length>1&&<div className="button-line relink-tools">
         <button className="text-button" disabled={!!busy||!exact} onClick={()=>setChoices(prev=>{
-          const updated={...prev};for(const row of plan.rows)if(row.suggested!=null)updated[row.row]={candidate:row.suggested,manual:false};
+          const updated={...prev};for(const row of plan.rows)
+            if(row.status==='exact'&&row.suggested!=null&&row.candidates.some(c=>c.index===row.suggested&&c.match==='verified'))
+              updated[row.row]={candidate:row.suggested,manual:false};
           return updated;
         })}>选择全部唯一匹配</button>
         <button className="text-button" disabled={!!busy||!entries.length} onClick={()=>setChoices({})}>清除选择</button>
       </div>}
-      {plan.rows.length>0&&<div className="relink-list">
-        {plan.rows.slice(page*pageSize,(page+1)*pageSize).map(row=>{
+      {plan.rows.length>1&&<div className="button-line relink-tools">
+        <input aria-label="查找原片或候选路径" placeholder="名称或路径" value={query} disabled={!!busy}
+          onChange={e=>{setQuery(e.target.value);setPage(0);}}/>
+        <select aria-label="原片匹配状态" value={scope} disabled={!!busy} onChange={e=>{setScope(e.target.value as typeof scope);setPage(0);}}>
+          <option value="all">全部待处理</option><option value="review">需人工核对</option><option value="unavailable">暂无可用匹配</option>
+        </select>
+        <small>符合 {filtered.length} 张</small>
+      </div>}
+      {!!hidden&&<p className="dialog-note" role="status">确认时也会找回未在本页显示的 {hidden} 张已选原片。</p>}
+      {filtered.length>0&&<div className="relink-list">
+        {shown.map(row=>{
           const choice=choices[row.row], picture=pictures[row.row];
           const selected=row.candidates.find(c=>c.index===choice?.candidate);
           const isOpen=expanded===row.row;
@@ -149,8 +175,8 @@ export function RelinkDialog({close, saved}:{close:()=>void; saved:(snapshot:Sta
           </div>;
         })}
       </div>}
-      {pageCount>1&&<div className="relink-pages"><button disabled={page===0} onClick={()=>setPage(page-1)}>上一页</button>
-        <span>{page+1} / {pageCount}</span><button disabled={page+1>=pageCount} onClick={()=>setPage(page+1)}>下一页</button></div>}
+      {pageCount>1&&<div className="relink-pages"><button disabled={current===0} onClick={()=>setPage(current-1)}>上一页</button>
+        <span>{current+1} / {pageCount}</span><button disabled={current+1>=pageCount} onClick={()=>setPage(current+1)}>下一页</button></div>}
     </>}
     {shared&&<p className="field-error">多条记录选中了同一个文件，请修改选择。</p>}
     {needsReview&&<p className="dialog-note">请查看并逐张确认无指纹照片，或选择跳过。</p>}

@@ -6,20 +6,28 @@ import type {GradientPreview} from './gradient';
 import type {RangePreview} from './range-mask';
 import type {AreaDraft} from './area-tools';
 import type {DraftView} from './editing-drafts';
+import {localFrame} from './model';
+import {displayedPreview} from './preview-source';
 
-type Frame = {id: string; key: string; space: string; revision:number; sequence: number; value: Preview};
+type Frame = {id: string; key: string; space: string; revision:number; sequence: number; value: Preview; waistFamily?:string};
 type PreviewJob = {id: string; key: string; space: string; family: string; sequence: number; args: Args; method: string; interactive: boolean; canonical:boolean};
-type Lane = {running:boolean; pending:PreviewJob|null; lastSent:number; timer?:number; document?:string};
+type Lane = {running:boolean; pending:PreviewJob|null; lastSent:number; timer?:number; document?:string; firstFamily?:string; firstReply?:number};
 
 export function usePreview(photoId: string | null, revision: number, values?: Values, original = false, maxEdge = 1400, strokes?:BrushStroke[], gesture?:number, settling=false,maskSlot=0,frameView:'source'|'output'|'default'='default',layoutKey='',gradient?:GradientPreview|RangePreview,clipping=0,bypassMaskSlot?:number,areas?:AreaDraft,dragRgb=true) {
   const [frame, setFrame] = useState<Frame | null>(null);
   const [failure, setFailure] = useState<{key: string; text: string} | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const fallback=useRef('');
+  const deliveryKey=JSON.stringify([photoId,revision,maxEdge]);
   const geometry=useRef({strokes, serial:0});
   if(geometry.current.strokes!==strokes)geometry.current={strokes,serial:geometry.current.serial+1};
   const space=frameView+'/'+layoutKey;
-  const family=JSON.stringify([photoId,revision,maxEdge,original,geometry.current.serial,strokes||gradient?maskSlot:null,attempt,gesture??null,settling,Object.keys(values||{}).sort(),space,gradient,clipping,bypassMaskSlot,areas,gesture!==undefined&&dragRgb]);
-  const key=family+JSON.stringify(values || null);
+  // Hold the previous frame only for the same paths and revision. Include
+  // every editable value in the key, even when the paths did not move.
+  const waist=areas?.areaTool==='waist'&&!values&&gesture===undefined&&!strokes&&!gradient;
+  const paths=waist?['waist',areas.areas.map(m=>[m.kind,m.points])]:areas;
+  const family=JSON.stringify([photoId,revision,maxEdge,original,geometry.current.serial,strokes||gradient?maskSlot:null,attempt,gesture??null,settling,Object.keys(values||{}).sort(),space,gradient,clipping,bypassMaskSlot,paths,gesture!==undefined&&dragRgb]);
+  const key=family+JSON.stringify(waist?areas.areas.map(({kind,points,...settings})=>settings):values || null);
   const desired=useRef({key,family});
   desired.current={key,family};
   const lanes=useRef<{drag:Lane; exact:Lane; nextDocument:Lane}>({
@@ -64,6 +72,7 @@ export function usePreview(photoId: string | null, revision: number, values?: Va
     if (values && Object.keys(values).length) args.values = values;
     const job:PreviewJob={id:photoId,key,space,family,args,sequence:++sequence.current,method:strokes!==undefined||gradient||areas?'localPreview':'preview',
       interactive,canonical:!interactive&&!values&&strokes===undefined&&!gradient&&!areas&&bypassMaskSlot===undefined};
+    if(job.canonical&&!original&&!clipping&&edge>=960&&edge<=2048&&fallback.current!==deliveryKey)args.localImage=true;
     const {drag,exact,nextDocument}=lanes.current;
     const documentKey=photoId+'@'+revision;
     // Keep edits within the same revision coalesced. A new selection or undo can
@@ -79,16 +88,23 @@ export function usePreview(photoId: string | null, revision: number, values?: Va
     function pump(){
       if(lane.running||!mounted.current||!lane.pending)return;
       if(lane.pending.key!==desired.current.key){lane.pending=null;return;}
-      const delay=lane.pending.interactive?16-(performance.now()-lane.lastSent):0;
+      // Let a newly decoded first preview reach the compositor. Only the
+      // second request in this gesture waits. Exact commits have their own lane.
+      const firstDeadline=lane.firstFamily===lane.pending.family?(lane.firstReply??-Infinity)+24:-Infinity;
+      const delay=lane.pending.interactive?Math.max(lane.lastSent+16,firstDeadline)-performance.now():0;
       if(delay>0){
         if(lane.timer===undefined)lane.timer=window.setTimeout(()=>{lane.timer=undefined;pump();},delay);
         return;
       }
       const next=lane.pending;
+      const startsDrag=next.interactive&&lane.firstFamily!==next.family;
       lane.pending=null; lane.running=true; lane.lastSent=performance.now();
       lane.document=next.id+'@'+next.args.revision;
       void invoke<Preview>(next.method,next.args).then(result=>{
-        if(next.interactive&&dragQuality.current.photo===next.id){
+        // First use includes decoder and portrait-kernel startup. Downscaling
+        // from that one measurement evicts the warm surface and forces a second
+        // cold decode at a different edge. Adapt only from sustained input.
+        if(next.interactive&&!startsDrag&&dragQuality.current.photo===next.id&&desired.current.family===next.family){
           const elapsed=performance.now()-lane.lastSent;
           dragQuality.current.average=.7*dragQuality.current.average+.3*elapsed;
           if(elapsed>85 && next.args.maxEdge===dragQuality.current.edge){
@@ -96,9 +112,12 @@ export function usePreview(photoId: string | null, revision: number, values?: Va
             if(lane.pending)(lane.pending as PreviewJob).args.maxEdge=dragQuality.current.edge;
           }
         }
-        if(typeof result?.image!=='string'||!/^data:image\/(?:jpeg|jpg|png|webp);base64,/i.test(result.image))throw Error('未能读取这张照片的预览。');
-        if(!mounted.current || (desired.current.key!==next.key && !(next.interactive&&desired.current.family===next.family)))return;
-        const delivered={id:next.id,key:next.key,space:next.space,revision:Number(next.args.revision),sequence:next.sequence,value:result};
+        const local=next.args.localImage&&localFrame(result?.image);
+        if(typeof result?.image!=='string'||(!local&&!/^data:image\/(?:jpeg|jpg|png|webp);base64,/i.test(result.image)))throw Error('未能读取这张照片的预览。');
+        const waistFamily=next.args.areaTool==='waist'?next.family:undefined;
+        if(!mounted.current || (desired.current.key!==next.key && !((next.interactive||waistFamily)&&desired.current.family===next.family)))return;
+        if(startsDrag){lane.firstFamily=next.family;lane.firstReply=performance.now();}
+        const delivered={id:next.id,key:next.key,space:next.space,revision:Number(next.args.revision),sequence:next.sequence,value:result,waistFamily};
         if(next.canonical&&(!canonical.current||canonical.current.sequence<next.sequence))canonical.current=delivered;
         setFrame(previous=>!previous||previous.sequence<delivered.sequence?delivered:previous);
         setFailure(null);
@@ -117,21 +136,27 @@ export function usePreview(photoId: string | null, revision: number, values?: Va
     }
     const submit=()=>{lane.pending=job;pump();};
     // Deferred previews for full-resolution proposal/brush edits coalesce separately.
-    if(!interactive&&(values||strokes||gradient||areas)){
+    if(!interactive&&!waist&&(values||strokes||gradient||areas)){
       const timer=window.setTimeout(submit,45); return ()=>window.clearTimeout(timer);
     }
     submit();
   }, [key]);
   const saved=canonical.current;
-  const displayed=frame?.id===photoId&&frame?.space===space&&(!areas||frame.key===key) ? frame : null;
+  const displayed=frame?.id===photoId&&frame?.space===space&&(!areas||frame.key===key||waist&&frame.waistFamily===family) ? frame : null;
   const current=!settling&&!values&&strokes===undefined&&!gradient&&!areas&&saved?.key===key?saved:displayed;
   return {
+    portraitFrame:saved?.id===photoId&&saved?.space===space&&saved?.revision===revision?saved.value:undefined,
     image: current?.value || null, clipping, bypassMaskSlot, sameRevision:current?.revision===revision,
     // A committed native tile carries its own revision. Request it alongside the overview when a canvas is visible.
     revision,detailReady:!!current&&!settling&&!values&&strokes===undefined&&!gradient&&!areas&&gesture===undefined&&failure?.key!==key,
     ready: !!photoId && !settling && gesture===undefined && current?.key === key,
     error: failure?.key === key ? failure.text : null,
     retry: () => setAttempt(v => v + 1),
+    fallback: () => {
+      if(fallback.current===deliveryKey)return;
+      fallback.current=deliveryKey;
+      setAttempt(v=>v+1);
+    },
   };
 }
 
@@ -197,7 +222,7 @@ export function Thumb({photo, editing=false}: {photo: Photo; editing?: boolean})
   </span>;
 }
 
-export type ViewCommand = {action: 'fit' | 'actual' | 'compareDetail' | 'in' | 'out'|'resume'; serial: number;view?:DraftView;id?:string};
+export type ViewCommand = {action: 'fit' | 'actual' | 'compareDetail' | 'in' | 'out'|'resume'|'face'; serial: number;view?:DraftView;id?:string;box?:{x:number;y:number;w:number;h:number}};
 type Point = {x: number; y: number};
 type CanvasProps = {
   photo: Photo; edited: ReturnType<typeof usePreview>; original: ReturnType<typeof usePreview>;
@@ -209,6 +234,7 @@ type CanvasProps = {
 export function PhotoCanvas({photo, edited, original, compare, peek, command, onZoom, transient, picker, pickerOverlay,pickerImage,overlay,neutral=false,detailSourceView=false,detailEnabled=false,cameraPoster=false,draftKey,recordView}: CanvasProps) {
   const stage = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLDivElement>(null);
+  const mainPhoto = useRef<HTMLImageElement>(null);
   const drag = useRef<{origin: Point; initial: Point; pointer: number} | null>(null);
   const wipe = useRef(false);
   const [size, setSize] = useState({w: 0, h: 0});
@@ -244,13 +270,23 @@ export function PhotoCanvas({photo, edited, original, compare, peek, command, on
     setPan(boundedPan({x: anchor.x - (anchor.x - pan.x) * ratio, y: anchor.y - (anchor.y - pan.y) * ratio}, next));
   };
   useEffect(() => {
-    if(command.action==='resume')return;
+    if(command.action==='resume'||command.action==='face')return;
     if (command.action === 'fit') { setPan({x: 0, y: 0}); setFactor(1); }
     else if (command.action === 'actual'||command.action==='compareDetail'){
       zoom(1 / (fit*density));if(command.action==='compareDetail')setSplit(50);
     }
     else zoom(factor * (command.action === 'in' ? 1.25 : .8));
   }, [command.serial]);
+  useLayoutEffect(()=>{
+    const box=command.box;
+    if(command.action!=='face'||!box||command.id!==photo.id||restored.current===command.serial||!size.w||!size.h)return;
+    restored.current=command.serial;
+    const desiredScale=Math.min(.80*size.w/(width*box.w),.74*size.h/(height*box.h));
+    const next=clamp(desiredScale/fit,1,Math.max(1,4/fit));
+    setPan(boundedPan({x:(.5-box.x-box.w/2)*width*fit*next,y:(.5-box.y-box.h/2)*height*fit*next},next));
+    setFactor(next);
+    setSplit(50);
+  },[command.serial,size.w,size.h,width,height,photo.id]);
   useLayoutEffect(()=>{
     const v=command.view;
     if(command.action!=='resume'||restored.current===command.serial||!v||photo.id!==command.id||!size.w||!size.h)return;
@@ -285,6 +321,12 @@ export function PhotoCanvas({photo, edited, original, compare, peek, command, on
     if (r) setSplit(clamp((clientX-r.left-visibleLeft)*100/visibleSpan,0,100));
   };
   const source = pickerImage!==undefined?pickerImage:neutral ? (original.ready?original.image:null) : peek && original.ready ? original.image : edited.image;
+  useLayoutEffect(()=>{
+    const node=mainPhoto.current;
+    if(!node||!source)return;
+    displayedPreview.set(source,node);
+    return ()=>{if(displayedPreview.get(source)===node)displayedPreview.delete(source);};
+  },[source]);
   const activeFrame=neutral?original:edited;
   const detail=detailEnabled&&pickerImage===undefined&&scale*density>=.995&&!!source&&(width>source.width||height>source.height)&&size.w>0&&size.h>0;
   const detailProps={id:photo.id,revision:edited.revision,width,height,scale,pan,stage:size,sourceView:detailSourceView};
@@ -305,7 +347,10 @@ export function PhotoCanvas({photo, edited, original, compare, peek, command, on
       if (Math.abs(factor - 1) < .001) zoom(1 / (fit*density),{x:e.clientX-r.left-r.width/2,y:e.clientY-r.top-r.height/2}); else {setFactor(1); setPan({x: 0, y: 0});} }}>
     {source && <div ref={canvas} className="image-plane" style={{width: imageW, height: imageH, left: 'calc(50% + ' + pan.x + 'px)', top: 'calc(50% + ' + pan.y + 'px)'}}
       onClick={e => { if (!picker) return; const r = e.currentTarget.getBoundingClientRect(); picker(clamp((e.clientX-r.left)/r.width,0,1), clamp((e.clientY-r.top)/r.height,0,1)); }}>
-      <img className="main-image" src={source.image} alt={photo.name} draggable={false}/>
+      <img ref={mainPhoto} crossOrigin="anonymous" className="main-image" onError={e=>{
+        const url=e.currentTarget.getAttribute('src');
+        if(url===edited.image?.image&&(url?.startsWith('blob:')||url?.startsWith('https://preview.aiphoto.invalid/_overview/')))edited.fallback();
+      }} src={source.image} alt={photo.name} draggable={false}/>
       {detail&&(neutral||peek?original.detailReady:edited.detailReady)&&<DetailLayer {...detailProps} original={neutral||peek} clipping={neutral||peek?0:edited.clipping} bypassMaskSlot={neutral||peek?undefined:edited.bypassMaskSlot} onPhase={setDetailPhase}/>}
       {!compare&&!peek&&!picker&&overlay}
       {!compare&&!peek&&picker&&pickerOverlay}
@@ -322,7 +367,7 @@ export function PhotoCanvas({photo, edited, original, compare, peek, command, on
           <Icon name="left" size={11}/><Icon name="right" size={11}/></button></div>
       </>}
     </div>}
-    {source&&size.w>0&&size.h>0&&(imageW>size.w+1||imageH>size.h+1)&&<ViewNavigator image={source.image} width={imageW} height={imageH} stage={size} pan={pan}
+    {source&&size.w>0&&size.h>0&&(imageW>size.w+1||imageH>size.h+1)&&<ViewNavigator main={mainPhoto} image={source.image} width={imageW} height={imageH} stage={size} pan={pan}
       move={(x,y)=>setPan(boundedPan({x:(.5-x)*imageW,y:(.5-y)*imageH},factor))}/>}
     {detail&&source&&<span className="detail-note">{!(neutral||peek?original.detailReady:edited.detailReady)?'快速预览':detailPhase==='ready'?'原像素细节':detailPhase==='error'?'原像素读取失败':'正在加载原像素细节…'}</span>}
     {(!source || activeFrame.error) && (cameraPoster&&!activeFrame.error&&!neutral&&!peek&&/\.(nef|nrw|cr2|cr3|crw|arw|sr2|srf|raf|rw2|orf|dng)$/i.test(photo.name)?

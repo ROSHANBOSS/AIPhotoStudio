@@ -6,7 +6,7 @@ import {RecoveryPoints} from './library-recovery';
 type Disk={root:string;originals:number;unknown:number;edits:number;backups:number;previews:number;browser:number;released:number;last?:string};
 type Transfer={path:string;photos:number;assets?:number;missing?:number;names?:string[]};
 type LocationOffer={ticket:string;item:{root:string;channel:string;status:string;schema:number;photos:number;drafts:number}};
-type Inventory={total:number;carried:number;external:number;offline:number;rows:{path:string;volume:string;available:boolean;inPackage:boolean}[]};
+type Inventory={albums?:{id:string;ids:string[];more:number;bytes:number;unknown:number;missing:number;stamp:string}[];total:number;carried:number;external:number;offline:number;rows:{id:string;path:string;volume:string;available:boolean;inPackage:boolean}[]};
 const size=(bytes:number)=>bytes<1024?bytes+' B':bytes<1048576?(bytes/1024).toFixed(1)+' KiB':bytes<1073741824?(bytes/1048576).toFixed(1)+' MiB':(bytes/1073741824).toFixed(2)+' GiB';
 async function carryOldPreferences(state:Snapshot){
   const prefix='aiphoto/people/1/';
@@ -23,6 +23,9 @@ export function LibraryStorage({state,close}:{state:Snapshot;close:()=>void}){
   const [disk,setDisk]=useState<Disk>(),[busy,setBusy]=useState(''),[error,setError]=useState(''),[report,setReport]=useState<Transfer>();
   const [note,setNote]=useState('');
   const [places,setPlaces]=useState<LocationOffer[]>([]),[selection,setSelection]=useState<LocationOffer>(),[inventory,setInventory]=useState<Inventory>();
+  const [project,setProject]=useState('');
+  const selected=inventory?.albums?.find(a=>a.id===project);
+  const albumIds=new Set(selected?.ids);
   const [retryBackup,setRetryBackup]=useState(false);
   const refreshPlaces=()=>invoke<LocationOffer[]>('libraryLocations').then(setPlaces);
   useEffect(()=>{void refreshPlaces().catch(e=>setError(messageOf(e)));},[]);
@@ -54,7 +57,8 @@ export function LibraryStorage({state,close}:{state:Snapshot;close:()=>void}){
         if(!inventory){setInventory(await invoke<Inventory>('libraryPreflight'));return;}
         await carryOldPreferences(state);
       }
-      const value=await invoke<Transfer|null>(kind==='backup'?'libraryBackup':kind==='pointRestore'?'pointRestore':'libraryRestore');
+      const value=await invoke<Transfer|null>(kind==='backup'?'libraryBackup':kind==='pointRestore'?'pointRestore':'libraryRestore',
+        kind==='backup'&&selected?{project:selected.id,stamp:selected.stamp}:{});
       if(value){setReport(value);setRetryBackup(false);if(kind!=='backup'){setDisk(await invoke<Disk>('libraryDisk'));await refreshPlaces();}}
     }catch(e){setError(messageOf(e));if(kind==='backup'&&inventory)setRetryBackup(true);}finally{setBusy('');}
   }
@@ -73,9 +77,20 @@ export function LibraryStorage({state,close}:{state:Snapshot;close:()=>void}){
       <div className="button-line"><button className="secondary small" disabled={!!busy||!disk.previews} onClick={()=>void act('clear')}>清理照片预览 · {size(disk.previews)}</button>
       <button className="text-button" disabled={!!busy} onClick={()=>void act('refresh')}>重新统计</button></div></>:<p>正在统计占用…</p>}
     <h3>备份或换电脑</h3><p className="dialog-note">图库包包含编辑历史、草稿和拖入或粘贴的照片。通过文件选择器引用的原片需要单独携带。</p>
-    {inventory&&<div><p><span>随包带走</span> {inventory.carried} · <span>需单独携带</span> {inventory.total-inventory.carried} · <span>外置盘原片</span> {inventory.external} · <span>离线或未核验</span> {inventory.offline}</p>
-      <details><summary>查看本地原片清单</summary>{inventory.rows.map((row,i)=><p key={i}><span translate="no">{row.path}</span> · <span>{row.inPackage?'随包带走':'需单独携带'}</span> · <span>{row.available?'已核验':'离线或未核验'}</span></p>)}</details></div>}
-    <div className="button-line"><button className="primary small" disabled={!!busy} onClick={()=>void act('backup')}>{retryBackup?'更换位置重试备份':inventory?'选择位置并备份':'备份整库'}</button>
+    {inventory&&<div>
+      {!!inventory.albums?.length&&<label>随整库附带相册原片 <select disabled={!!busy} value={project} onChange={e=>{setProject(e.target.value);setError('');}}>
+        <option value="">仅保留默认原片</option>
+        {inventory.albums.map(a=><option key={a.id} value={a.id}>{state.projects?.find(p=>p.id===a.id)?.name??a.id} · {a.ids.length}</option>)}
+      </select></label>}
+      {selected&&<div className="dialog-note">
+        <p>以下仍是整库备份。仅额外携带所选相册的原片，不适合分享给他人。</p>
+        <span>额外携带</span> {selected.more} · <span>未压缩估计</span> {size(selected.bytes)}
+        {selected.unknown>0&&<> · <span>大小未知</span> {selected.unknown}</>}
+        {selected.missing>0&&<p role="alert" className="field-error">请先找回选中相册中的离线原片。</p>}
+      </div>}
+      <p><span>随包带走</span> {inventory.carried+(selected?.more??0)} · <span>需单独携带</span> {inventory.total-inventory.carried-(selected?.more??0)} · <span>外置盘原片</span> {inventory.external} · <span>离线或未核验</span> {inventory.offline}</p>
+      <details><summary>查看本地原片清单</summary>{inventory.rows.map((row,i)=><p key={i}><span translate="no">{row.path}</span> · <span>{row.inPackage?'随包带走':albumIds.has(row.id)?'随所选相册带走':'需单独携带'}</span> · <span>{row.available?'已核验':'离线或未核验'}</span></p>)}</details></div>}
+    <div className="button-line"><button className="primary small" disabled={!!busy||!!selected?.missing} onClick={()=>void act('backup')}>{retryBackup?'更换位置重试备份':inventory?'选择位置并备份':'备份整库'}</button>
       <button className="secondary small" disabled={!!busy} onClick={()=>void act('restore')}>从备份恢复</button>
       {disk?.last&&<button className="secondary small" title={disk.last} disabled={!!busy} onClick={()=>void act('open')}>打开已恢复的图库</button>}</div>
     {report&&<div className="transfer-report"><strong>{report.missing===undefined?'已备份 '+report.photos+' 条照片记录':'已恢复 '+report.photos+' 张在库照片'}</strong><p>{report.path}</p>

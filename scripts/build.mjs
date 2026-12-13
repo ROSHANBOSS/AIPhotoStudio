@@ -117,7 +117,7 @@ export function build(channel,candidate) {
   fs.mkdirSync(path.join(out,'ui'),{recursive:true});resources(out,channel==='portable');
   run(at('node_modules','@esbuild','win32-x64','esbuild.exe'),[at('ui','app.tsx'),'--bundle','--jsx-factory=studioElement','--inject:'+at('ui','locale.ts'),'--minify','--legal-comments=eof','--target=chrome112','--define:process.env.NODE_ENV="production"','--outfile='+path.join(out,'ui','app.js')]);
   for(const name of ['index.html','styles.css'])copyText(at('ui',name),path.join(out,'ui',name));
-  compile(path.join(out,'AIPhotoStudio.exe'),'AIPhotoStudio.Program',sources('native'),['/target:winexe','/win32manifest:'+at('native','app.manifest'),...(channel==='development'?[]:['/define:STABLE'])]);
+  compile(path.join(out,'AIPhotoStudio.exe'),'AIPhotoStudio.Program',sources('native'),['/target:winexe','/win32manifest:'+at('native','app.manifest'),...(channel==='development'?[]:[channel==='portable'?'/define:PUBLIC_PORTABLE':'/define:STABLE'])]);
   if(channel==='stable'){
     const files=Object.fromEntries(filesIn(out).map(file=>[path.relative(out,file).split(path.sep).join('/'),digest(file)]));
     fs.writeFileSync(path.join(out,'release.json'),JSON.stringify({version,source:releaseFingerprint(),files},null,2));

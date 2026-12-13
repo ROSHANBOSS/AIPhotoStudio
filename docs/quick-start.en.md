@@ -2,7 +2,7 @@
 
 [中文图解](quick-start.md) · [Home](../README.en.md)
 
-Download the Windows x64 portable ZIP from the [0.5.1-dev.5 release page](https://github.com/ROSHANBOSS/AIPhotoStudio/releases/tag/v0.5.1-dev.5), choose **Extract All**, then open **AIPhotoStudio.exe**. If you have used 0.5.0, back up your library in the old app first. [Download and upgrade guide](portable.md#english)
+[Download the Windows x64 portable ZIP](https://github.com/ROSHANBOSS/AIPhotoStudio/releases/download/v0.5.1-dev.66/AIPhotoStudio-0.5.1-dev.66-windows-x64-portable.zip), choose **Extract All**, then open **AIPhotoStudio.exe**. Back up any existing library in the old app first. [Download and upgrade guide](portable.md#english)
 
 1. **Open the sample.** Choose English and click **Open sample** to load Stillwater.png, a synthetic lake landscape. To edit your own picture, use **Import photos**, drop an image into the workspace or paste a screenshot. The picture below shows the same sample in 0.5.0. The preview rearranges some startup and export controls.
 2. **Brighten the scene.** Open **Edit** and find **Exposure (EV)** under the light adjustments. Drag it to +0.45 or enter the value and press Enter. The detailed preview appears when you release the slider. Use **Before / after** to compare the sky and water. In the histogram, switch to RGB to see the three channels separately.

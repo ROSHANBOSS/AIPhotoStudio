@@ -22,7 +22,10 @@ namespace AIPhotoStudio
                 var geometry=FrameGeometry.ForFile(photo.Path,photo.Values);
                 var rendered=Imaging.Render(photo.Path,photo.Values,800,closing.Token);
                 var frame=EncodeFrame(rendered,false,closing.Token);
+                frame["settings"]=photo.Values.Where(p=>p.Value!=0&&StudioWorkspace.VersionSetting(p.Key)).ToDictionary(p=>p.Key,p=>p.Value);
+                frame["faceKey"]=PortraitAssets.Hash(photo.Values);
                 frame["fullWidth"]=geometry.Width;frame["fullHeight"]=geometry.Height;
+                frame["toSource"]=geometry.OverviewToSource();
                 frame["geometry"]=String.Join(",",FrameGeometry.Keys.Select(k=>photo.Values.ContainsKey(k)?photo.Values[k].ToString("R",CultureInfo.InvariantCulture):"0"));
                 work.CheckSetPhoto(photo.Id,photo.Revision);
                 return frame;

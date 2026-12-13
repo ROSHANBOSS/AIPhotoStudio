@@ -20,7 +20,7 @@ npm run build
 npm run portable
 ```
 
-再次生成时可用 `npm run portable -- <new-output-folder>` 选择一个新输出目录。默认便携程序输出到 `build/portable/`，ZIP 文件是 `build/AIPhotoStudio-0.5.1-dev.5-windows-x64-portable.zip`。便携程序与普通开发构建使用不同的图库通道。开发时用 `--data-root` 和可写的测试目录给测试库指定独立位置。需要自动人像功能时，按照[人物模型说明](portable.md)将文件放进目标程序的 `ui/BodyVision/`。开发用缓存可用 `npm run bootstrap -- --fetch --models` 显式获取固定版本。
+再次生成时可用 `npm run portable -- <new-output-folder>` 选择一个新输出目录。默认便携程序输出到 `build/portable/`，ZIP 文件是 `build/AIPhotoStudio-0.5.1-dev.66-windows-x64-portable.zip`。便携程序与普通开发构建使用不同的图库通道。开发时用 `--data-root` 和可写的测试目录给测试库指定独立位置。需要自动人像功能时，按照[人物模型说明](portable.md)将文件放进目标程序的 `ui/BodyVision/`。开发用缓存可用 `npm run bootstrap -- --fetch --models` 显式获取固定版本。
 
 ## English
 

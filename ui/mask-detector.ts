@@ -1,3 +1,5 @@
+import {refineBackdrop} from './backdrop-edge';
+
 type Plane={width:number;height:number;getAsFloat32Array():Float32Array};
 type Segmenter={segment(image:HTMLCanvasElement,consume:(r:{confidenceMasks?:Plane[]})=>void):void};
 type Vision={
@@ -32,7 +34,35 @@ export async function loadFaceSkinReader(){
   };
 }
 
-export async function detectMask(url:string,category:Category,box?:MaskBox|null):Promise<string>{
+// Veto an inferred pupil when the existing local segmenter assigns its surround
+// to a hand or hair. Leave eyeglasses and the background class out of this veto.
+export async function foregroundEyeMask(image:HTMLCanvasElement,eyes:{x:number;y:number;radius:number;requireFaceSkin?:boolean}[]){
+  const tile=document.createElement('canvas'),ratio=Math.min(1,512/Math.max(image.width,image.height));
+  tile.width=Math.max(4,4*Math.round(image.width*ratio/4));tile.height=Math.max(1,Math.round(image.height*ratio));
+  tile.getContext('2d')!.drawImage(image,0,0,tile.width,tile.height);
+  const model=await getDetector();
+  const hidden=eyes.map(eye=>!!eye.requireFaceSkin);
+  model.segment(tile,result=>{
+    const planes=result.confidenceMasks;
+    if(!planes||planes.length!==6)return;
+    const {width,height}=planes[2],body=planes[2].getAsFloat32Array(),hair=planes[1].getAsFloat32Array();
+    const face=eyes.some(eye=>eye.requireFaceSkin)?planes[3].getAsFloat32Array():null;
+    eyes.forEach((eye,i)=>{
+      let confidence=0,faceSkin=0;
+      for(const u of [-1,0,1])for(const v of [-1,0,1]){
+        const x=Math.max(0,Math.min(width-1,Math.floor((eye.x+u*eye.radius)*width)));
+        const y=Math.max(0,Math.min(height-1,Math.floor(eye.y*height+v*eye.radius*width)));
+        const k=y*width+x;
+        confidence+=body[k]+hair[k];
+        if(face)faceSkin+=face[k];
+      }
+      hidden[i]=confidence/9>.60||!!eye.requireFaceSkin&&faceSkin/9<.5;
+    });
+  });
+  return hidden;
+}
+
+export async function detectMask(url:string,category:Category,box?:MaskBox|null,edge=false):Promise<string>{
   const image=new Image();image.src=url;
   await image.decode();
   const model=await getDetector(),canvas=document.createElement('canvas');
@@ -66,6 +96,14 @@ export async function detectMask(url:string,category:Category,box?:MaskBox|null)
       output[y*side+x]=Math.round(255*Math.max(0,Math.min(1,(p-.25)/.6)));
     }
   });
+  if(edge&&category==='backdrop'&&!box){
+    const guide=document.createElement('canvas');guide.width=guide.height=side;
+    const ctx=guide.getContext('2d');
+    if(!ctx)throw new Error('无法读取当前照片的像素。');
+    ctx.imageSmoothingQuality='high';
+    ctx.drawImage(image,0,0,side,side);
+    output.set(refineBackdrop(output,ctx.getImageData(0,0,side,side).data));
+  }
   if(output.reduce((n,b)=>n+Number(b>=128),0)<24||output.reduce((n,b)=>n+Number(b<32),0)<24)
     throw new Error('未找到可靠的'+categoryName[category]+'区域，可用画笔手动选择。');
   let bytes='';

@@ -23,6 +23,11 @@ namespace AIPhotoStudio
         private static readonly byte[] LegacyHeader = Encoding.ASCII.GetBytes("BPL1");
         private static readonly object Gate = new object();
         private static string folder;
+#if !STABLE
+        internal const int PortableMaxBytes=LinkedMaxBytes;
+#else
+        internal const int PortableMaxBytes=MaxBytes;
+#endif
         private const int CachedScenes = 8;
         private static readonly List<KeyValuePair<string, BodyScene>> Scenes = new List<KeyValuePair<string, BodyScene>>(CachedScenes);
         private static readonly Dictionary<string, SourceIdentity> Sources =
@@ -170,6 +175,11 @@ namespace AIPhotoStudio
                 bool stable = file != null && GetTimes(file.SafeFileHandle, 0, out now.Times, (uint)Marshal.SizeOf(typeof(FileTimes))) &&
                     GetIdentity(file.SafeFileHandle, 18, out now.Id, (uint)Marshal.SizeOf(typeof(FileIdentity))) &&
                     now.Times.Change > 0 && (now.Id.Low != 0 || now.Id.High != 0);
+#if !STABLE
+                // Consecutive replacement/restoration can share a filesystem clock tick.
+                // Avoid caching freshly changed identities until that tick has elapsed.
+                if(stable)stable=DateTime.UtcNow.ToFileTimeUtc()-now.Times.Change>TimeSpan.TicksPerSecond;
+#endif
                 if (stable)
                 {
                     lock (Gate)
@@ -199,8 +209,8 @@ namespace AIPhotoStudio
         {
             BodyScene scene = TryResolveScene(values);
             if (scene == null) return new BodySubjectInfo[0];
-            return scene.Subjects.Select((subject, index) => new BodySubjectInfo { index = index, box = subject.Box,
-                available = BodyEdits.Keys.Where((key, region) => subject.Available[region])
+            return scene.Subjects.Select((subject, index) => new BodySubjectInfo { index = index, box = subject.Box, waistAccess=subject.WaistGuide,
+                available = BodyEdits.Keys.Where((key, region) => subject.Available[region] && !(region==2 && subject.WaistOccluded))
                     .Select(key => BodyEdits.KeyFor(index, key)).ToArray() }).ToArray();
         }
 
@@ -210,6 +220,15 @@ namespace AIPhotoStudio
         }
 
         public static bool CanAdjust(IDictionary<string, double> values, string actualKey)
+        {
+            int index=BodyEdits.PersonIndex(actualKey),region=BodyEdits.RegionIndex(actualKey);
+            BodyScene scene=TryResolveScene(values);
+            return Available(scene,index,region) && !(region==2 && scene.Subjects[index].WaistOccluded);
+        }
+
+        // A saved frame may contain an old waist value on a fully covered sitter.
+        // Replay its original pixels; new edits go through CanAdjust.
+        internal static bool CanReplay(IDictionary<string, double> values, string actualKey)
         {
             int region = BodyEdits.RegionIndex(actualKey);
             return region >= 0 && Available(TryResolveScene(values), BodyEdits.PersonIndex(actualKey), region);
@@ -468,6 +487,9 @@ namespace AIPhotoStudio
 
         private static bool ValidLength(long length)
         {
+#if !STABLE
+            if(length>=40+SubjectBytes+32&&length<=LinkedMaxBytes&&(length-40)%(SubjectBytes+32)==0)return true;
+#endif
             return length == LegacyBytes || (length >= 40 + SubjectBytes && length <= MaxBytes && (length - 40) % SubjectBytes == 0);
         }
 
@@ -489,10 +511,14 @@ namespace AIPhotoStudio
             {
                 byte[] header = reader.ReadBytes(4);
                 bool legacy = header.SequenceEqual(LegacyHeader);
-                if (!legacy && !header.SequenceEqual(Header)) throw new InvalidDataException("无法读取此人体资源版本。");
+                bool linked=false;
+#if !STABLE
+                linked=header.SequenceEqual(LinkedHeader);
+#endif
+                if (!legacy && !linked && !header.SequenceEqual(Header)) throw new InvalidDataException("无法读取此人体资源版本。");
                 string source = Hex(reader.ReadBytes(32));
                 int count = legacy ? 1 : reader.ReadInt32();
-                if (count < 1 || count > BodyEdits.MaxPeople || bytes.Length != (legacy ? LegacyBytes : 40 + count * SubjectBytes))
+                if (count < 1 || count > BodyEdits.MaxPeople || bytes.Length != (legacy ? LegacyBytes : 40 + count * (SubjectBytes+(linked?32:0))))
                     throw new InvalidDataException("人体资源的人员数量与文件长度不符。");
                 var scene = new BodyScene { SourceHash = source, Subjects = new BodyGeometry[count] };
                 for (int person = 0; person < count; person++)
@@ -504,6 +530,9 @@ namespace AIPhotoStudio
                     Validate(pose);
                     scene.Subjects[person] = pose;
                 }
+#if !STABLE
+                if(linked)ReadPairs(reader,scene);
+#endif
                 scene.Prepare();
                 return scene;
             }

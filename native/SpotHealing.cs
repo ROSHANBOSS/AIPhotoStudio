@@ -394,10 +394,156 @@ namespace AIPhotoStudio
             }
             return best;
         }
-        private static void Heal(Surface surface,Spot spot,Spot[] marked,Func<int,int,double> protect,CancellationToken cancel)
+        private const int BoundarySamples=24;
+        private static readonly double[] BoundaryX=Enumerable.Range(0,BoundarySamples).Select(i=>Math.Cos(i*Math.PI*2/BoundarySamples)).ToArray();
+        private static readonly double[] BoundaryY=Enumerable.Range(0,BoundarySamples).Select(i=>Math.Sin(i*Math.PI*2/BoundarySamples)).ToArray();
+        private static Color3[] SkinBoundary(Surface surface,Spot spot,double extent)
+        {
+            var colors=new Color3[BoundarySamples];
+            double radius=spot.Radius*extent;
+            for(int i=0;i<colors.Length;i++){
+                int x=spot.X+(int)Math.Round(BoundaryX[i]*radius),y=spot.Y+(int)Math.Round(BoundaryY[i]*radius);
+                double alpha;
+                if(!surface.OriginalAt(x,y,out colors[i],out alpha)||alpha<.9)return null;
+            }
+            return colors;
+        }
+        private static Color3 InterpolateSkin(Color3[] boundary,double u,double v)
+        {
+            // The normalized Poisson kernel extends the actual skin color at the
+            // brush edge across its interior, following nearby cheek and nose shading.
+            double weights=0;var sum=new Color3();
+            for(int i=0;i<boundary.Length;i++){
+                double dx=u-BoundaryX[i],dy=v-BoundaryY[i];
+                double weight=1/Math.Max(.0001,dx*dx+dy*dy);
+                sum+=boundary[i]*weight;weights+=weight;
+            }
+            return sum*(1/weights);
+        }
+        private static Color3 SkinDetail(Surface surface,int x,int y,Color3 center,int step)
+        {
+            // Transfer only fine donor texture. Its broad color variation belongs
+            // to another part of the face and can leave a pale disk on darker skin.
+            Color3 sum=new Color3();
+            for(int i=0;i<4;i++){
+                Color3 sample;double alpha;
+                if(!surface.OriginalAt(x+(i==0?step:i==1?-step:0),y+(i==2?step:i==3?-step:0),out sample,out alpha)||alpha<.9)
+                    return new Color3();
+                sum+=sample;
+            }
+            return center-sum*.25;
+        }
+        // Near-coincident manual clicks on one dark spot need a stable donor.
+        // Use the better-centred click for sampling, never for write coverage.
+        private static double BrushContrast(Surface surface,Spot spot)
+        {
+            double contrast=0;
+            for(int i=0;i<32;i++){
+                double a=i*Math.PI/16,x=spot.Radius*Math.Cos(a),y=spot.Radius*Math.Sin(a);
+                double r=.82+.1*(i%3),d=.15+.13*(i%4);
+                Color3 core,rim;double alpha;
+                if(!surface.OriginalAt(spot.X+(int)Math.Round(x*d),spot.Y+(int)Math.Round(y*d),out core,out alpha)||alpha<.8||
+                   !surface.OriginalAt(spot.X+(int)Math.Round(x*r),spot.Y+(int)Math.Round(y*r),out rim,out alpha)||alpha<.8)return 0;
+                contrast+=BrushLuma(rim-core);
+            }
+            return contrast/32;
+        }
+        // Repeating a full-strength click must not build up the feather into
+        // a hard disc. Collapse only strokes entirely inside another full click
+        // at the same site. Never cross an erasure, sample or lower strength.
+        private static bool[] RedundantClicks(LocalEdits.Stroke[] strokes,int width,int height,CancellationToken cancel)
+        {
+            int shortSide=1+Math.Min(width,height);
+            bool[] skipped=new bool[strokes.Length];
+            for(int first=0;first<strokes.Length;){
+                int end=first;
+                while(end<strokes.Length&&strokes[end].kind=="heal"&&strokes[end].strength==1)end++;
+                if(end-first>1)for(int i=first;i<end;i++){
+                    cancel.ThrowIfCancellationRequested();
+                    var a=strokes[i];var p=a.points[0];
+                    for(int j=first;j<end;j++){
+                        if(j==i||skipped[j])continue;
+                        var b=strokes[j];
+                        if(b.radius<a.radius||b.radius==a.radius&&j>i||a.radius<.65*b.radius)continue;
+                        var q=b.points[0];
+                        // Normalized image axes have different pixel scales.
+                        double dx=(p.x-q.x)*width,dy=(p.y-q.y)*height;
+                        double span=Math.Min(.31*a.radius,b.radius-a.radius)*shortSide;
+                        if(dx*dx+dy*dy<=span*span+1e-12){skipped[i]=true;break;}
+                    }
+                }
+                first=end+1;
+            }
+            return skipped;
+        }
+        private static bool SameBrush(Spot a,Spot b)
+        {
+            double dx=a.X-b.X,dy=a.Y-b.Y;
+            return a.Radius==b.Radius&&a.Strength==b.Strength&&dx*dx+dy*dy<.25*a.Radius*a.Radius;
+        }
+        // Match the donor's local DC to the brush shoulder only for a dark core
+        // that would overshoot. Keep the donor texture and channel differences.
+        private static double BrushLuma(Color3 c){return .299*c.R+.587*c.G+.114*c.B;}
+        private static double BrushExcess(Surface surface,Spot spot,Context context,Match donor,double limit,out Color3 tint)
+        {
+            tint=new Color3();
+            if(spot.Radius<5||context.Variation>.10)return 0;
+            var samples=new double[96];var rg=new double[96];var bg=new double[96];
+            int n=0;
+            for(int j=0;j<3;j++)for(int i=0;i<32;i++){
+                double angle=(i+j/3.0)*Math.PI/16,r=spot.Radius*(.72+.14*j);
+                Color3 color;double alpha;
+                if(surface.OriginalAt(spot.X+(int)Math.Round(r*Math.Cos(angle)),spot.Y+(int)Math.Round(r*Math.Sin(angle)),out color,out alpha)&&alpha>=.8)
+                    {rg[n]=color.R-color.G;bg[n]=color.B-color.G;samples[n++]=BrushLuma(color);}
+            }
+            if(n<84)return 0;
+            Array.Sort(samples,0,n);
+            double shoulder=samples[n/2],before=0,after=0;Color3 mean=new Color3();
+            if(samples[3*n/4]-samples[n/4]>.10)return 0;
+            for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++){
+                Color3 src,near;double alpha;
+                int x=spot.X+dx,y=spot.Y+dy;
+                if(!surface.OriginalAt(x,y,out src,out alpha)||alpha<.8||
+                   !surface.OriginalAt(x+donor.Dx,y+donor.Dy,out near,out alpha)||alpha<.8)return 0;
+                double u=dx/spot.Radius,v=dy/spot.Radius;
+                before+=BrushLuma(src);
+                var healed=context.Target.At(u,v)+(near-donor.Source.At(u,v)).Limit(limit)*donor.TextureScale;
+                mean+=healed*(1.0/9);after+=BrushLuma(healed);
+            }
+            double excess=after/9-shoulder;
+            double response=ImagingRecipe.Ramp(.012,.022,excess)*ImagingRecipe.Ramp(.049,.069,shoulder-before/9);
+            if(response>0){
+                // Match low-frequency chroma separately: a patch can have the right
+                // luminance while reflecting a cool donor on a warm freckle rim.
+                Array.Sort(rg,0,n);Array.Sort(bg,0,n);
+                double red=rg[n/2]-mean.R+mean.G,blue=bg[n/2]-mean.B+mean.G;
+                double span=Math.Max(rg[3*n/4]-rg[n/4],bg[3*n/4]-bg[n/4]);
+                double mix=response*ImagingRecipe.Ramp(.014,.033,Math.Max(Math.Abs(red),Math.Abs(blue)))*
+                    (1-ImagingRecipe.Ramp(.045,.10,span));
+                red=Clamp(red,-.065,.065);blue=Clamp(blue,-.065,.065);
+                double green=-.299*red-.114*blue;
+                tint=new Color3(green+red,green,green+blue)*mix;
+            }
+            return Math.Min(.052,excess)*response;
+        }
+
+        private static void Heal(Surface surface,Spot spot,Spot[] marked,Func<int,int,double> protect,CancellationToken cancel,bool portraitHealing,bool deep)
         {
             if(spot.Radius<1.4)return;
-            Context context=Ring(surface,spot,marked,false);
+            Spot stroke=spot;
+            Spot[] ringMarks=marked;
+            if(!portraitHealing&&!deep&&spot.Radius>=5&&marked.Length>1){
+                var cluster=marked.Where(s=>SameBrush(s,stroke)).ToArray();
+                if(cluster.Length>1&&cluster.Length<=8){
+                    var best=cluster.Select(s=>new {s,value=BrushContrast(surface,s)})
+                        .OrderByDescending(p=>p.value).ThenBy(p=>p.s.Y).ThenBy(p=>p.s.X).First();
+                    if(best.value>.055){
+                        spot=best.s;
+                        ringMarks=marked.Where(s=>s==best.s||!SameBrush(s,stroke)).ToArray();
+                    }
+                }
+            }
+            Context context=Ring(surface,spot,ringMarks,false);
             Match donor=context==null?null:FindMatch(surface,spot,marked,context,protect,cancel);
             double extent=1;
             if(donor==null)
@@ -406,10 +552,25 @@ namespace AIPhotoStudio
                 if(context==null||!CentralDefect(surface,spot,context))return;
                 donor=NearbyTexture(surface,spot,marked,context,protect,cancel);
                 if(donor==null)return;
-                extent=.66;
+                extent=deep?.92:.66;
             }
             double residualLimit=Math.Max(.020,Math.Min(.22,.012+3.2*context.Variation));
-            Int32Rect rect=spot.Bounds;
+            Color3 tint=new Color3();
+            double excess=portraitHealing||deep||extent<1?0:BrushExcess(surface,spot,context,donor,residualLimit,out tint);
+            var boundary=portraitHealing&&spot.Radius*extent>=(deep?3:6)?SkinBoundary(surface,spot,extent):null;
+            double sampleExtent=extent;
+            if(deep&&boundary!=null){
+                // An isolated dark mark may continue to the inner brush edge. Use a
+                // wider ring only when most directions recover the underlying skin.
+                // Its samples guide the colour; the original confirmed brush bounds still govern every write.
+                var outside=SkinBoundary(surface,spot,1.65*extent);
+                if(outside!=null){
+                    var increase=outside.Select((v,i)=>.299*(v.R-boundary[i].R)+.587*(v.G-boundary[i].G)+.114*(v.B-boundary[i].B)).OrderBy(v=>v).ToArray();
+                    if(increase[6]>-.04 && increase[12]>.03 && increase[18]-increase[5]<.22){boundary=outside;sampleExtent=1.65*extent;}
+                }
+            }
+            int detailStep=Math.Max(1,(int)Math.Round(.22*spot.Radius*extent));
+            Int32Rect rect=stroke.Bounds;
             for(int y=rect.Y;y<rect.Y+rect.Height;y++)
             {
                 cancel.ThrowIfCancellationRequested();
@@ -417,18 +578,33 @@ namespace AIPhotoStudio
                 for(int x=rect.X;x<rect.X+rect.Width;x++)
                 {
                     double u=(x-spot.X)/spot.Radius,d2=u*u+v*v;
+                    if(stroke!=spot){
+                        double dx=(x-stroke.X)/stroke.Radius,dy=(y-stroke.Y)/stroke.Radius;
+                        d2=dx*dx+dy*dy;
+                    }
                     if(d2>=extent*extent)continue;
-                    double amount=spot.Strength*Falloff(Math.Sqrt(d2)/extent);
+                    double distance=Math.Sqrt(d2)/extent;
+                    double amount=spot.Strength*(boundary==null?Falloff(distance):ImagingRecipe.Ramp(0,.28,1-distance));
                     if(protect!=null)amount*=1-protect(x,y);
                     if(amount<=.00001)continue;
                     Color3 color,original;double alpha,originalAlpha;
                     if(!surface.OriginalAt(x,y,out original,out originalAlpha)||originalAlpha<=0||
                         !surface.OriginalAt(x+donor.Dx,y+donor.Dy,out color,out alpha)||alpha<Math.Max(.20,originalAlpha*.70))continue;
+                    if(boundary!=null){
+                        var skin=InterpolateSkin(boundary,u/sampleExtent,v/sampleExtent);
+                        var detail=SkinDetail(surface,x+donor.Dx,y+donor.Dy,color,detailStep).Limit(residualLimit);
+                        surface.Blend(x,y,skin+detail*donor.TextureScale,amount);
+                        continue;
+                    }
                     Color3 baseline=context.Target.At(u,v);
                     double deviation=Math.Sqrt((original-baseline).Energy);
-                    amount*=ImagingRecipe.Ramp(.002+.30*context.Variation,.012+1.15*context.Variation,deviation);
+                    if(!deep)amount*=ImagingRecipe.Ramp(.002+.30*context.Variation,.012+1.15*context.Variation,deviation);
                     if(amount<=.00001)continue;
                     Color3 texture=(color-donor.Source.At(u,v)).Limit(residualLimit)*donor.TextureScale;
+                    if(excess>0){
+                        texture-=new Color3(excess,excess,excess)*Falloff(distance);
+                        texture+=tint*(1-ImagingRecipe.Ramp(.10,.64,distance));
+                    }
                     surface.Blend(x,y,baseline+texture,amount);
                 }
             }
@@ -456,7 +632,7 @@ namespace AIPhotoStudio
                 }
             }
         }
-        internal static BitmapSource Apply(BitmapSource source,LocalEdits.Stroke[] strokes,CancellationToken cancel,Action<int> markCompleted=null,bool onlyEyes=false)
+        internal static BitmapSource Apply(BitmapSource source,LocalEdits.Stroke[] strokes,CancellationToken cancel,Action<int> markCompleted=null,bool onlyEyes=false,bool portraitHealing=false,ISet<LocalEdits.Stroke> deep=null,ISet<LocalEdits.Stroke> textured=null,ISet<LocalEdits.Stroke> adaptive=null,IDictionary<LocalEdits.Stroke,Func<int,int,bool>> contours=null,IDictionary<LocalEdits.Stroke,bool> preserveDetail=null)
         {
             cancel.ThrowIfCancellationRequested();
             var surface=new Surface(source);
@@ -467,26 +643,51 @@ namespace AIPhotoStudio
                 if((onlyEyes?s.kind!="redEye":!LocalEdits.IsRepair(s.kind))||s.strength<=0)continue;
                 var spot=new Spot{X=(int)Math.Round(s.points[0].x*(surface.W-1)),Y=(int)Math.Round(s.points[0].y*(surface.H-1)),
                     Radius=s.radius*Math.Min(surface.W,surface.H),Strength=s.strength,Bounds=Bounds(s,surface.W,surface.H,0)};
+                if(contours!=null&&contours.ContainsKey(s))spot.Bounds=Bounds(s,surface.W,surface.H,ContourMargin(spot.Radius));
                 work+=(long)spot.Bounds.Width*spot.Bounds.Height;
                 if(work>WorkBudget)throw new InvalidOperationException("点修总范围超过 1600 万个待检查像素，请减小修复半径或笔数。");
                 all[s]=spot;
             }
             if(all.Count==0)return source;
             // Adding a manually sampled patch must not retarget earlier automatic repairs.
-            Spot[] marked=all.Where(pair=>pair.Key.kind=="heal").Select(pair=>pair.Value).ToArray();
+            bool[] skipped=null;
+#if !STABLE
+            if(!portraitHealing&&!onlyEyes&&strokes.Length>1&&deep==null&&textured==null&&contours==null)
+                skipped=RedundantClicks(strokes,surface.W-1,surface.H-1,cancel);
+#endif
+            Spot[] marked=skipped==null?all.Where(pair=>pair.Key.kind=="heal").Select(pair=>pair.Value).ToArray():
+                strokes.Where((s,i)=>!skipped[i]&&s.kind=="heal"&&all.ContainsKey(s)).Select(s=>all[s]).ToArray();
             var protectStrokes=strokes.Where(s=>s.kind=="protect"&&s.strength>0).ToArray();
             Func<int,int,double> protect=protectStrokes.Length==0?null:LocalEdits.RepairCoverage(surface.W,surface.H,protectStrokes,true,cancel);
+#if !STABLE
+            var patches=!strokes.Any(st=>st.kind=="textureHeal")?null:all.Where(pair=>pair.Key.kind=="textureHeal"||pair.Key.kind=="heal"||pair.Key.kind=="sampleRepair")
+                .Select(pair=>pair.Value).ToArray();
+#endif
             long eraseWork=0;
             int completed=0;
-            foreach(var s in strokes)
+            for(int i=0;i<strokes.Length;i++)
             {
+                var s=strokes[i];
                 cancel.ThrowIfCancellationRequested();
+                if(skipped!=null&&skipped[i]){
+                    if(markCompleted!=null)markCompleted(++completed);
+                    continue;
+                }
                 Spot spot;
                 if(all.TryGetValue(s,out spot))
                 {
+                    Func<int,int,bool> allowed;
+                    bool touchesLip=false;
+                    bool preserve=preserveDetail!=null&&preserveDetail.TryGetValue(s,out touchesLip);
                     if(s.kind=="redEye")CorrectEye(surface,spot,protect,cancel);
                     else if(s.kind=="sampleRepair")CopySample(surface,spot,s.points[1],protect,cancel);
-                    else Heal(surface,spot,marked,protect,cancel);
+#if !STABLE
+                    else if(s.kind=="textureHeal")RepairTexture(surface,spot,patches,protect,cancel);
+                    else if(LocalEdits.StructureRepair(s.kind))TryLinearRepair(surface,spot,protect,cancel);
+#endif
+                    else if((contours==null||!contours.TryGetValue(s,out allowed)||!HealPigmentContour(surface,spot,marked,allowed,cancel,preserve,touchesLip))&&
+                        (textured==null||!textured.Contains(s)||!HealPortraitTexture(surface,spot,marked,cancel,adaptive!=null&&adaptive.Contains(s))))
+                        Heal(surface,spot,marked,protect,cancel,portraitHealing,deep!=null&&deep.Contains(s));
                     if(markCompleted!=null)markCompleted(++completed);
                 }
                 else if(s.kind=="erase"&&s.strength>0&&surface.HasChanges)

@@ -1,4 +1,10 @@
 export const manual: Record<string,string> = {
+  "缩小": "Zoom out",
+  "放大": "Zoom in",
+  "核对侧脸范围": "Review the profile face region",
+  "单独调整画面左眼": "Adjust the eye on the left of the photo",
+  "单独调整画面右眼": "Adjust the eye on the right of the photo",
+  "左右以旋转、镜像前的原图为准。": "Left and right refer to the photo before rotation or mirroring.",
   "红": "Red",
   "绿": "Green",
   "蓝": "Blue",

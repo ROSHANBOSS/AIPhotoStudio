@@ -11,7 +11,65 @@ namespace AIPhotoStudio
     {
         private const string RecipeFormat = "AIPhotoStudio.recipe";
         private const string PresetFormat = "AIPhotoStudio.presets";
-        private const int PortableVersion = 16;
+#if STABLE
+        private const int PortableVersion = 22;
+#else
+        private const int PortableVersion = 44;
+#endif
+        private static bool V43Control(string key){return StudioFinish.MatteKey(key);}
+        private static bool V43Value(KeyValuePair<string,double> p){return p.Value!=0&&V43Control(p.Key);}
+        private static bool V42Control(string key)
+        {
+            string suffix=PortraitControls.Suffix(key);
+            return BodyEdits.BaseKey(key)=="body_height" ||
+                suffix=="skin_knee_shadow" || suffix=="skin_finger_detail" || suffix=="skin_crow_feet";
+        }
+        private static bool V42Value(KeyValuePair<string,double> p){return p.Value!=0&&V42Control(p.Key);}
+        private static bool V41Control(string key){return LocalEdits.ExtraKey(key)&&(key.EndsWith("_veil",StringComparison.Ordinal)||key.EndsWith("_floor",StringComparison.Ordinal));}
+        private static bool V41Value(KeyValuePair<string,double> p){return p.Value!=0&&V41Control(p.Key);}
+        private static bool V40Control(string key){return key.StartsWith("knot_",StringComparison.Ordinal);}
+        private static bool V37Control(string key){return PortraitControls.Suffix(key)=="pigment_feather";}
+        private static bool V34Control(string key){return PortraitControls.Suffix(key)=="pigment_focus";}
+        private static bool V40Value(KeyValuePair<string,double> p){return p.Value!=0&&V40Control(p.Key);}
+        private static bool V37Value(KeyValuePair<string,double> p){return p.Value!=0&&V37Control(p.Key);}
+        private static bool V34Value(KeyValuePair<string,double> p){return p.Value!=0&&V34Control(p.Key);}
+        private static bool V33Control(string key){
+            return PortraitControls.Suffix(key)=="pigment_guard"||LocalEdits.ExtraKey(key)&&(key.EndsWith("_lensliner",StringComparison.Ordinal)||key.EndsWith("_lenslash",StringComparison.Ordinal));
+        }
+        private static bool V33Value(KeyValuePair<string,double> p){return p.Value!=0&&V33Control(p.Key);}
+        private static bool V31Control(string key){
+            string suffix=PortraitControls.Suffix(key);
+            return StudioFinish.PaintedDetail(key)||suffix=="jaw_profile"||suffix=="pigment_soft"||suffix=="eyeliner_fade"||suffix=="mascara_fade";
+        }
+        private static bool V30Control(string key){return StudioFinish.BodySpots(key)||StudioFinish.SkinPick(key)||PortraitControls.Suffix(key)=="jaw_hair_guard"||PortraitControls.Suffix(key)=="pigment_dense";}
+        private static bool V29Control(string key){return StudioFinish.CheckFold(key)||PortraitControls.Suffix(key)=="skin_arm_local";}
+        private static bool V32Value(KeyValuePair<string,double> p){return p.Value!=0&&StudioFinish.FeatureStroke(p.Key);}
+        private static bool V31Value(KeyValuePair<string,double> p){return p.Value!=0&&V31Control(p.Key);}
+        private static bool V30Value(KeyValuePair<string,double> p){return p.Value!=0&&V30Control(p.Key);}
+        private static bool V29Value(KeyValuePair<string,double> p){return p.Value!=0&&V29Control(p.Key);}
+        private static bool V28Control(string key){return StudioFinish.PlaidFold(key)||PortraitControls.Suffix(key)=="shadow_makeup_fade";}
+        private static bool V28Value(KeyValuePair<string,double> p){return V28Control(p.Key)&&p.Value!=0||V25Control(p.Key)&&p.Value>33554432;}
+        private static bool V26Control(string key){return StudioFinish.WeaveFold(key)||PortraitDetailControls.Dev24Keys.Contains(PortraitControls.Suffix(key));}
+        private static bool FittedSwatch(KeyValuePair<string,double> p){return V25Control(p.Key)&&p.Value>16777216;}
+        private static bool V25Control(string key){return key.StartsWith("portrait_p",StringComparison.Ordinal)&&key.EndsWith("_lip_swatch",StringComparison.Ordinal);}
+        private static bool V23Control(string key) { return BodyEdits.BaseKey(key) == "body_profile_posture"; }
+
+        private static bool V19Control(string key)
+        {
+#if !STABLE
+            return PortraitControls.IsDev12Key(key)||BodyEdits.IsDev12Key(key);
+#else
+            return false;
+#endif
+        }
+
+        private static bool V18Control(string key){return key.StartsWith("portrait_p",StringComparison.Ordinal)&&
+            (key.Contains("_pigment_")||key.EndsWith("_jaw_neck",StringComparison.Ordinal));}
+        private static bool V17Control(string key)
+        {
+            return key.StartsWith("portrait_p",StringComparison.Ordinal)&&
+                (key.IndexOf("_left_eye_",StringComparison.Ordinal)>=0||key.IndexOf("_right_eye_",StringComparison.Ordinal)>=0);
+        }
 
         private static bool V14Control(string key){return key=="frame_mirror"||LocalEdits.LayerOutputKey(key);}
 
@@ -22,11 +80,29 @@ namespace AIPhotoStudio
         private static Dictionary<string,double> PortableParameters(IDictionary<string,double> values,int schema)
         {
             var compatible=schema<7?FrameGeometry.SourceValues(values):new Dictionary<string,double>(values);
+            if(schema<43)foreach(string key in compatible.Keys.Where(V43Control).ToArray())compatible.Remove(key);
+            if(schema<42)foreach(string key in compatible.Keys.Where(V42Control).ToArray())compatible.Remove(key);
+            if(schema<41)foreach(string key in compatible.Keys.Where(V41Control).ToArray())compatible.Remove(key);
+            if(schema<40)foreach(string key in compatible.Keys.Where(V40Control).ToArray())compatible.Remove(key);
+            if(schema<37)foreach(string key in compatible.Keys.Where(V37Control).ToArray())compatible.Remove(key);
+            if(schema<34)foreach(string key in compatible.Keys.Where(V34Control).ToArray())compatible.Remove(key);
+            if(schema<33)foreach(string key in compatible.Keys.Where(V33Control).ToArray())compatible.Remove(key);
+            if(schema<32)foreach(string key in compatible.Keys.Where(StudioFinish.FeatureStroke).ToArray())compatible.Remove(key);
+            if(schema<31)foreach(string key in compatible.Keys.Where(V31Control).ToArray())compatible.Remove(key);
+            if(schema<30)foreach(string key in compatible.Keys.Where(V30Control).ToArray())compatible.Remove(key);
+            if(schema<29)foreach(string key in compatible.Keys.Where(V29Control).ToArray())compatible.Remove(key);
+            if(schema<28)foreach(string key in compatible.Keys.Where(V28Control).ToArray())compatible.Remove(key);
+            if(schema<26)foreach(string key in compatible.Keys.Where(V26Control).ToArray())compatible.Remove(key);
+            if(schema<25)foreach(string key in compatible.Keys.Where(V25Control).ToArray())compatible.Remove(key);
+            if(schema<23)foreach(string key in compatible.Keys.Where(V23Control).ToArray())compatible.Remove(key);
+            if(schema<19)foreach(string key in compatible.Keys.Where(V19Control).ToArray())compatible.Remove(key);
             if(schema<8)foreach(string key in compatible.Keys.Where(V8Control).ToArray())compatible.Remove(key);
             if(schema<9)foreach(string key in compatible.Keys.Where(StudioFinish.DetailControl).ToArray())compatible.Remove(key);
             if(schema==9)foreach(string key in compatible.Keys.Where(StudioFinish.RequiresV10).ToArray())compatible.Remove(key);
             if(schema<13)foreach(string key in compatible.Keys.Where(V13Control).ToArray())compatible.Remove(key);
             if(schema<14)foreach(string key in compatible.Keys.Where(V14Control).ToArray())compatible.Remove(key);
+            if(schema<18)foreach(string key in compatible.Keys.Where(V18Control).ToArray())compatible.Remove(key);
+            if(schema<17)foreach(string key in compatible.Keys.Where(V17Control).ToArray())compatible.Remove(key);
             return compatible;
         }
 
@@ -42,14 +118,48 @@ namespace AIPhotoStudio
             {
                 var values=StoredValues((string)h[4]);
                 var locks=json.Deserialize<string[]>((string)h[5]);
+                if(values["frame_ratio"]==5)schema=Math.Max(schema,19);
+                if((string)h[3]=="portraitLock")schema=Math.Max(schema,19);
                 string mask=LocalEdits.Hash(values);
                 if(FrameGeometry.Active(values)||locks.Any(FrameGeometry.IsKey))schema=Math.Max(schema,7);
                 if(locks.Any(V13Control)||values.Any(p=>p.Value!=0&&V13Control(p.Key)))schema=Math.Max(schema,13);
                 if(locks.Any(V14Control)||values.Any(p=>V14Control(p.Key)&&p.Value!=LocalEdits.LayerDefault(p.Key)))schema=Math.Max(schema,14);
+                if(locks.Any(V19Control)||values.Any(p=>p.Value!=0&&V19Control(p.Key)))schema=Math.Max(schema,19);
+                if(values.Any(FittedSwatch)||values.Any(v=>v.Value!=0&&V26Control(v.Key)))schema=Math.Max(schema,26);
+                if(values.Any(V43Value)||locks.Any(V43Control))schema=Math.Max(schema,43);
+                if(values.Any(V42Value)||locks.Any(V42Control))schema=Math.Max(schema,42);
+                if(values.Any(V41Value)||locks.Any(V41Control))schema=Math.Max(schema,41);
+                if(values.Any(V40Value)||locks.Any(V40Control))schema=Math.Max(schema,40);
+                if(values.Any(V37Value)||locks.Any(V37Control))schema=Math.Max(schema,37);
+                if(values.Any(V34Value)||locks.Any(V34Control))schema=Math.Max(schema,34);
+                if(values.Any(V33Value)||locks.Any(V33Control))schema=Math.Max(schema,33);
+                if(values.Any(V32Value)||locks.Any(StudioFinish.FeatureStroke))schema=Math.Max(schema,32);
+                if(values.Any(V31Value)||locks.Any(V31Control))schema=Math.Max(schema,31);
+                if(values.Any(V30Value)||locks.Any(V30Control))schema=Math.Max(schema,30);
+                if(values.Any(V29Value)||locks.Any(V29Control))schema=Math.Max(schema,29);
+                if(values.Any(V28Value)||locks.Any(V28Control))schema=Math.Max(schema,28);
+                if(locks.Any(V26Control))schema=Math.Max(schema,26);
+                if(locks.Any(V25Control)||values.Any(p=>p.Value!=0&&V25Control(p.Key)))schema=Math.Max(schema,25);
+                if(locks.Any(V23Control)||values.Any(p=>p.Value!=0&&V23Control(p.Key)))schema=Math.Max(schema,23);
+                if(locks.Any(V18Control)||values.Any(p=>p.Value!=0&&V18Control(p.Key)))schema=Math.Max(schema,18);
+                if(locks.Any(V17Control)||values.Any(p=>p.Value!=0&&V17Control(p.Key)))schema=Math.Max(schema,17);
                 if(mask!=null&&checkedMasks.Add(mask))
                 {
                     var set=LocalEdits.ReadSet(values);
-                    if(set.HasAnnotations)schema=16;
+                    if(set.RequiresMask22)schema=Math.Max(schema,39);
+                    if(set.RequiresMask21)schema=Math.Max(schema,38);
+                    if(set.RequiresMask20)schema=Math.Max(schema,36);
+                    if(set.RequiresMask19)schema=Math.Max(schema,34);
+                    if(set.RequiresMask18)schema=Math.Max(schema,33);
+                    if(set.RequiresMask17)schema=Math.Max(schema,32);
+                    if(set.RequiresMask16)schema=Math.Max(schema,31);
+                    if(set.RequiresMask15)schema=Math.Max(schema,30);
+                    if(set.RequiresMask14)schema=Math.Max(schema,28);
+                    if(set.RequiresMask13)schema=Math.Max(schema,26);
+                    if(set.HasGuardRails)schema=Math.Max(schema,25);
+                    if(set.HasGuardLines||set.HasStrands)schema=Math.Max(schema,24);
+                    else if(set.HasFaceGuards)schema=Math.Max(schema,17);
+                    else if(set.HasAnnotations)schema=Math.Max(schema,16);
                     else if(set.HasV8Edits)schema=Math.Max(schema,15);
                     else if(set.HasV7Edits)schema=Math.Max(schema,13);
                     else if(set.HasV6Edits)schema=Math.Max(schema,12);
@@ -64,7 +174,26 @@ namespace AIPhotoStudio
                 hasFace|=PortraitEdits.HasFace(values);
                 string mesh=PortraitAssets.Hash(values);
                 hasMeshes|=mesh!=null;
-                if(mesh!=null&&checkedFaces.Add(mesh)&&PortraitAssets.HasKeepMarks(values))schema=Math.Max(schema,12);
+                if(mesh!=null&&checkedFaces.Add(mesh)){
+                    var faces=PortraitAssets.Resolve(values);
+#if !STABLE
+                    if(PortraitAssets.HasCorrections(values))schema=Math.Max(schema,41);
+#endif
+                    if(faces.Spots.Any(spot=>spot.EdgeBlend))schema=Math.Max(schema,27);
+                    if(faces.Spots.Any(spot=>spot.PreserveDetail))schema=Math.Max(schema,28);
+                    if(faces.Spots.Any(spot=>spot.AdaptiveRepair))schema=Math.Max(schema,26);
+                    if(faces.Spots.Any(spot=>spot.TextureRepair))schema=Math.Max(schema,25);
+                    if(faces.Spots.Any(spot=>spot.Deep||spot.Strength!=100||spot.Edge))schema=Math.Max(schema,24);
+                    if(faces.KeepMarks.Length>0)schema=Math.Max(schema,12);
+                    if(faces.Faces.Any(f=>f.EyeBits!=255))schema=Math.Max(schema,18);
+                    if(faces.Faces.Any(f=>f.CroppedCheek))schema=Math.Max(schema,20);
+                    if(faces.Faces.Any(f=>f.RevisedCropGuard))schema=Math.Max(schema,21);
+                    if(faces.Faces.Any(f=>f.ClosedLids))schema=Math.Max(schema,22);
+#if !STABLE
+                    if(faces.Faces.Any(f=>f.CoveredLenses))schema=Math.Max(schema,44);
+#endif
+                    if(faces.Faces.Any(f=>f.VerifiedParts))schema=Math.Max(schema,35);
+                }
                 hasMask|=HasMaskReference(values) || HasSegmentReference(values) || BodyAssets.ResourceHash(values)!=null;
                 hasMask|=CameraRawModes.Selected(values)!=0;
                 hasFraming|=FrameGeometry.Active(values);
@@ -199,6 +328,12 @@ namespace AIPhotoStudio
                         case "lock":
                             int lockChanges = locks.Except(frame.Locks).Count() + frame.Locks.Except(locks).Count();
                             valid = frame.Changes.Count == 0 && lockChanges == 1; break;
+                        case "portraitLock":
+                            var added=frame.Locks.Except(locks).ToArray();
+                            var removed=locks.Except(frame.Locks).ToArray();
+                            var people=added.Concat(removed).Select(PortraitControls.Index).Distinct().ToArray();
+                            valid=frame.Changes.Count==0 && (added.Length==0||removed.Length==0) && people.Length==1 && people[0]>=0;
+                            break;
                         case "restore": valid = frame.Changes.Count > 0 || !locksEqual; break;
                         case "face": valid=locksEqual && frame.Changes.Count>0 && PortraitEdits.HasFace(frame.Values) && frame.Changes.Keys.All(k=>controls[k].group=="人脸区域"); break;
                         case "undoParam": case "redoParam": case "resetParam":
@@ -249,6 +384,26 @@ namespace AIPhotoStudio
             CheckPacket(packet, RecipeFormat);
             CheckEngine(TextArg(packet, "engineVersion", 100));
             List<Frame> frames = ReadPortableHistory(packet);
+            if(IntegerArg(packet,"schemaVersion")<43&&frames.Any(f=>f.Values.Any(V43Value)||f.Changes.Keys.Concat(f.Locks).Any(V43Control)))throw new ArgumentException("换底发缘净色需要第 43 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<42&&frames.Any(f=>f.Values.Any(V42Value)||f.Changes.Keys.Concat(f.Locks).Any(V42Control)))throw new ArgumentException("整体增高、膝部、指节或鱼尾纹修整需要第 42 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<41&&frames.Any(f=>f.Values.Any(V41Value)||f.Changes.Keys.Concat(f.Locks).Any(V41Control)))throw new ArgumentException("薄纱或地面反光调整需要第 41 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<40&&frames.Any(f=>f.Values.Any(V40Value)||f.Changes.Keys.Concat(f.Locks).Any(V40Control)))throw new ArgumentException("自由点曲线需要第 40 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<37&&frames.Any(f=>f.Values.Any(V37Value)||f.Changes.Keys.Concat(f.Locks).Any(V37Control)))throw new ArgumentException("该调整需要第 37 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<34&&frames.Any(f=>f.Values.Any(V34Value)||f.Changes.Keys.Concat(f.Locks).Any(V34Control)))throw new ArgumentException("该调整需要第 34 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<33&&frames.Any(f=>f.Values.Any(V33Value)||f.Changes.Keys.Concat(f.Locks).Any(V33Control)))throw new ArgumentException("该调整需要第 33 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<32&&frames.Any(f=>f.Values.Any(V32Value)||f.Changes.Keys.Concat(f.Locks).Any(StudioFinish.FeatureStroke)))throw new ArgumentException("该调整需要第 32 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<31&&frames.Any(f=>f.Values.Any(V31Value)||f.Changes.Keys.Concat(f.Locks).Any(V31Control)))throw new ArgumentException("该调整需要第 31 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<30&&frames.Any(f=>f.Values.Any(V30Value)||f.Changes.Keys.Concat(f.Locks).Any(V30Control)))throw new ArgumentException("该调整需要第 30 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<29&&frames.Any(f=>f.Values.Any(V29Value)||f.Changes.Keys.Concat(f.Locks).Any(V29Control)))throw new ArgumentException("该调整需要第 29 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<28&&frames.Any(f=>f.Values.Any(V28Value)||f.Changes.Keys.Concat(f.Locks).Any(V28Control)))throw new ArgumentException("该调整需要第 28 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<26&&frames.Any(f=>f.Values.Any(FittedSwatch)||f.Changes.Keys.Concat(f.Locks).Any(V26Control)))throw new ArgumentException("该人像调整需要第 26 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<25&&frames.Any(f=>f.Changes.Keys.Concat(f.Locks).Any(V25Control)))throw new ArgumentException("自选唇色需要第 25 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<23&&frames.Any(f=>f.Changes.Keys.Concat(f.Locks).Any(V23Control)))
+                throw new ArgumentException("侧身胸背舒展需要第 23 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<19&&frames.Any(f=>f.Values["frame_ratio"]==5||f.Operation=="portraitLock"||f.Changes.Keys.Concat(f.Locks).Any(V19Control)))throw new ArgumentException("此构图、人像或体态调整需要第 19 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<18&&frames.Any(f=>f.Changes.Keys.Concat(f.Locks).Any(V18Control)))throw new ArgumentException("分区人像调整需要第 18 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<17&&frames.Any(f=>f.Changes.Keys.Concat(f.Locks).Any(V17Control)))
+                throw new ArgumentException("单眼形状调整需要第 17 版交换配方。");
             if(IntegerArg(packet,"schemaVersion")<14&&frames.Any(f=>f.Changes.Keys.Concat(f.Locks).Any(V14Control)))
                 throw new ArgumentException("水平镜像、整层调整强度与背景替换需要第 14 版交换配方。");
             if(IntegerArg(packet,"schemaVersion")<13&&frames.Any(f=>f.Changes.Keys.Concat(f.Locks).Any(V13Control)))
@@ -260,6 +415,20 @@ namespace AIPhotoStudio
             if(IntegerArg(packet,"schemaVersion")<7 && frames.Any(f=>FrameGeometry.Active(f.Values)||f.Locks.Any(FrameGeometry.IsKey)))
                 throw new ArgumentException("构图参数需要第 7 版交换配方。");
             var meshes=frames.Select(f=>f.Values).Where(v=>PortraitAssets.Hash(v)!=null).GroupBy(v=>PortraitAssets.Hash(v)).Select(g=>g.First()).ToList();
+#if !STABLE
+            if(IntegerArg(packet,"schemaVersion")<44&&meshes.Any(v=>PortraitAssets.Resolve(v).Faces.Any(f=>f.CoveredLenses)))throw new ArgumentException("双眼镜片遮挡记录需要第 44 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<41&&meshes.Any(PortraitAssets.HasCorrections))throw new ArgumentException("手工定位需要第 41 版交换配方。");
+#endif
+            if(IntegerArg(packet,"schemaVersion")<35&&meshes.Any(v=>PortraitAssets.Resolve(v).Faces.Any(f=>f.VerifiedParts)))throw new ArgumentException("独立核对的五官需要第 35 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<18&&meshes.Any(v=>PortraitAssets.Resolve(v).Faces.Any(f=>f.EyeBits!=255)))throw new ArgumentException("眼部核验需要第 18 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<20&&meshes.Any(v=>PortraitAssets.Resolve(v).Faces.Any(f=>f.CroppedCheek)))throw new ArgumentException("画边人脸需要第 20 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<21&&meshes.Any(v=>PortraitAssets.Resolve(v).Faces.Any(f=>f.RevisedCropGuard)))throw new ArgumentException("交换文件的格式或版本不受支持。");
+            if(IntegerArg(packet,"schemaVersion")<27&&meshes.Any(v=>PortraitAssets.Resolve(v).Spots.Any(spot=>spot.EdgeBlend)))throw new ArgumentException("斑缘融合需要第 27 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<28&&meshes.Any(v=>PortraitAssets.Resolve(v).Spots.Any(spot=>spot.PreserveDetail)))throw new ArgumentException("保纹点修需要第 28 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<26&&meshes.Any(v=>PortraitAssets.Resolve(v).Spots.Any(spot=>spot.AdaptiveRepair)))throw new ArgumentException("自适应点修需要第 26 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<25&&meshes.Any(v=>PortraitAssets.Resolve(v).Spots.Any(spot=>spot.TextureRepair)))throw new ArgumentException("定点保留肤纹需要第 25 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<24&&meshes.Any(v=>PortraitAssets.Resolve(v).Spots.Any(spot=>spot.Deep||spot.Strength!=100||spot.Edge)))throw new ArgumentException("定点强修与逐点强度需要第 24 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<22&&meshes.Any(v=>PortraitAssets.Resolve(v).Faces.Any(f=>f.ClosedLids)))throw new ArgumentException("闭眼人像的可见部位记录需要第 22 版交换配方。");
             if(IntegerArg(packet,"schemaVersion")<12&&meshes.Any(PortraitAssets.HasKeepMarks))
                 throw new ArgumentException("人脸保留标记需要第 12 版交换配方。");
             if(IntegerArg(packet,"schemaVersion")<6 && (meshes.Count>0 || frames.Any(f=>f.Changes.Keys.Concat(f.Locks).Any(PortraitControls.Bound))))
@@ -269,6 +438,20 @@ namespace AIPhotoStudio
             var bodies=frames.Where(f=>BodyAssets.ResourceHash(f.Values)!=null).GroupBy(f=>BodyAssets.ResourceHash(f.Values)).Select(g=>g.First()).ToList();
             var namedMasks=frames.Where(f=>HasMaskReference(f.Values)).GroupBy(f=>LocalEdits.Hash(f.Values))
                 .Select(g=>LocalEdits.ReadSet(g.First().Values)).Where(set=>set.sourceHash!=null).ToList();
+            if(IntegerArg(packet,"schemaVersion")<39&&namedMasks.Any(set=>set.RequiresMask22))throw new ArgumentException("独立液化需要第 39 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<38&&namedMasks.Any(set=>set.RequiresMask21))throw new ArgumentException("自适应匹配肤色需要第 38 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<36&&namedMasks.Any(set=>set.RequiresMask20))throw new ArgumentException("分频笔迹需要第 36 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<34&&namedMasks.Any(set=>set.RequiresMask19))throw new ArgumentException("跟随衣缘需要第 34 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<33&&namedMasks.Any(set=>set.RequiresMask18))throw new ArgumentException("限定衣缘需要第 33 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<32&&namedMasks.Any(set=>set.RequiresMask17))throw new ArgumentException("固定衣缘外侧需要第 32 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<31&&namedMasks.Any(set=>set.RequiresMask16))throw new ArgumentException("贴腕保护需要第 31 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<30&&namedMasks.Any(set=>set.RequiresMask15))throw new ArgumentException("连续衣缘需要第 30 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<28&&namedMasks.Any(set=>set.RequiresMask14))throw new ArgumentException("该局部修饰需要第 28 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<26&&namedMasks.Any(set=>set.RequiresMask13))throw new ArgumentException("此局部修饰需要第 26 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<25&&namedMasks.Any(set=>set.HasGuardRails))throw new ArgumentException("整根栏杆保护需要第 25 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<24&&namedMasks.Any(set=>set.HasStrands||set.HasGuardLines))throw new ArgumentException("整根碎发与直线保护需要第 24 版交换配方。");
+            if(IntegerArg(packet,"schemaVersion")<17&&namedMasks.Any(set=>set.HasFaceGuards))
+                throw new ArgumentException("五官形变保护需要第 17 版交换配方。");
             if(IntegerArg(packet,"schemaVersion")<16&&namedMasks.Any(set=>set.HasAnnotations))
                 throw new ArgumentException("图片标注需要第 16 版交换配方。");
             if(IntegerArg(packet,"schemaVersion")<15&&namedMasks.Any(set=>set.HasV8Edits))
@@ -292,7 +475,7 @@ namespace AIPhotoStudio
             if(IntegerArg(packet,"schemaVersion")<5 && (bodies.Any(f=>!BodyAssets.IsLegacy(f.Values)) ||
                 frames.Any(f=>f.Changes.Keys.Concat(f.Locks).Any(k=>k=="local_shadows" || k=="local_highlights" || BodyEdits.PersonIndex(k)>0))))
                 throw new ArgumentException("分人物美型与局部高光、阴影需要第 5 版交换配方。");
-            if(frames.Any(f=>f.Values.Any(p=>p.Value!=0 && BodyEdits.BaseKey(p.Key)!=null && !BodyAssets.CanAdjust(f.Values,p.Key))))
+            if(frames.Any(f=>f.Values.Any(p=>p.Value!=0 && BodyEdits.BaseKey(p.Key)!=null && !BodyAssets.CanReplay(f.Values,p.Key))))
                 throw new ArgumentException("配方中的人体调整与所选人物的可见部位不匹配。");
             if(IntegerArg(packet,"schemaVersion")==1 && frames.Any(f=>HasSegmentReference(f.Values) || HasSegmentAdjustment(f.Values)))
                 throw new ArgumentException("前景与背景分区需要第 2 版交换配方。");
@@ -442,8 +625,24 @@ namespace AIPhotoStudio
             foreach (object[] p in db.Rows("SELECT name,engine,parameters FROM presets ORDER BY name_key"))
             {
                 var values=FrameGeometry.SourceValues(json.Deserialize<Dictionary<string,double>>((string)p[2]));
+                if(values.Any(V43Value))schema=Math.Max(schema,43);
+                if(values.Any(V42Value))schema=Math.Max(schema,42);
+                if(values.Any(V41Value))schema=Math.Max(schema,41);
+                if(values.Any(V40Value))schema=Math.Max(schema,40);
+                if(values.Any(V37Value))schema=Math.Max(schema,37);
+                if(values.Any(V34Value))schema=Math.Max(schema,34);
+                if(values.Any(V33Value))schema=Math.Max(schema,33);
+                if(values.Any(V32Value))schema=Math.Max(schema,32);
+                if(values.Any(V31Value))schema=Math.Max(schema,31);
+                if(values.Any(V30Value))schema=Math.Max(schema,30);
+                if(values.Any(V29Value))schema=Math.Max(schema,29);
+                if(values.Any(V28Value))schema=Math.Max(schema,28);
                 if(values.Any(v=>v.Value!=0&&V8Control(v.Key)))schema=Math.Max(schema,8);
-                if(values.Any(v=>v.Value!=0&&V13Control(v.Key)))schema=13;
+                if(values.Any(v=>v.Value!=0&&V13Control(v.Key)))schema=Math.Max(schema,13);
+                if(values.Any(v=>v.Value!=0&&V18Control(v.Key)))schema=Math.Max(schema,18);
+                if(values.Any(FittedSwatch)||values.Any(v=>v.Value!=0&&V26Control(v.Key)))schema=Math.Max(schema,26);
+                if(values.Any(v=>v.Value!=0&&V25Control(v.Key)))schema=Math.Max(schema,25);
+                if(values.Any(v=>v.Value!=0&&V17Control(v.Key)))schema=Math.Max(schema,17);
                 if(values.Any(v=>v.Value!=0&&StudioFinish.RequiresV10(v.Key)))schema=Math.Max(schema,10);
                 else if(values.Any(v=>v.Value!=0&&StudioFinish.DetailControl(v.Key)))schema=Math.Max(schema,9);
                 presets.Add(new Dictionary<string,object>{{"name",p[0]},{"engineVersion",p[1]},{"values",values}});
@@ -467,6 +666,23 @@ namespace AIPhotoStudio
                 string name = TextArg(preset, "name", 100).Trim();
                 if (!names.Add(name)) throw new ArgumentException("交换文件中有同名的预设。");
                 var values=ParseValues(Arg(preset,"values"),true);
+                if(IntegerArg(bundle,"schemaVersion")<43&&values.Any(V43Value))throw new ArgumentException("换底发缘净色需要第 43 版交换配方。");
+                if(IntegerArg(bundle,"schemaVersion")<42&&values.Any(V42Value))throw new ArgumentException("整体增高、膝部、指节或鱼尾纹修整需要第 42 版交换配方。");
+                if(IntegerArg(bundle,"schemaVersion")<41&&values.Any(V41Value))throw new ArgumentException("薄纱或地面反光调整需要第 41 版交换配方。");
+                if(IntegerArg(bundle,"schemaVersion")<40&&values.Any(V40Value))throw new ArgumentException("自由点曲线需要第 40 版交换配方。");
+                if(IntegerArg(bundle,"schemaVersion")<37&&values.Any(V37Value))throw new ArgumentException("该调整需要第 37 版交换配方。");
+                if(IntegerArg(bundle,"schemaVersion")<34&&values.Any(V34Value))throw new ArgumentException("该调整需要第 34 版交换配方。");
+                if(IntegerArg(bundle,"schemaVersion")<33&&values.Any(V33Value))throw new ArgumentException("该调整需要第 33 版交换配方。");
+                if(IntegerArg(bundle,"schemaVersion")<32&&values.Any(V32Value))throw new ArgumentException("该调整需要第 32 版交换配方。");
+                if(IntegerArg(bundle,"schemaVersion")<31&&values.Any(V31Value))throw new ArgumentException("该调整需要第 31 版交换配方。");
+                if(IntegerArg(bundle,"schemaVersion")<30&&values.Any(V30Value))throw new ArgumentException("该调整需要第 30 版交换配方。");
+                if(IntegerArg(bundle,"schemaVersion")<29&&values.Any(V29Value))throw new ArgumentException("该调整需要第 29 版交换配方。");
+                if(IntegerArg(bundle,"schemaVersion")<28&&values.Any(V28Value))throw new ArgumentException("该调整需要第 28 版交换配方。");
+                if(IntegerArg(bundle,"schemaVersion")<26&&(values.Any(FittedSwatch)||values.Any(v=>v.Value!=0&&V26Control(v.Key))))throw new ArgumentException("该人像调整需要第 26 版交换配方。");
+                if(IntegerArg(bundle,"schemaVersion")<25&&values.Any(p=>p.Value!=0&&V25Control(p.Key)))throw new ArgumentException("自选唇色需要第 25 版交换配方。");
+                if(IntegerArg(bundle,"schemaVersion")<18&&values.Any(p=>p.Value!=0&&V18Control(p.Key)))throw new ArgumentException("分区人像调整需要第 18 版交换配方。");
+                if(IntegerArg(bundle,"schemaVersion")<17&&values.Any(p=>p.Value!=0&&V17Control(p.Key)))
+                    throw new ArgumentException("单眼形状调整需要第 17 版交换配方。");
                 if(IntegerArg(bundle,"schemaVersion")<14&&values.Any(p=>V14Control(p.Key)&&p.Value!=LocalEdits.LayerDefault(p.Key)))
                     throw new ArgumentException("此预设需要第 14 版交换配方。");
                 if(IntegerArg(bundle,"schemaVersion")<13&&values.Any(p=>p.Value!=0&&V13Control(p.Key)))

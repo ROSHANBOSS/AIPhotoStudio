@@ -2,7 +2,7 @@
 
 [English guide](quick-start.en.md) · [返回首页](../README.md)
 
-从 [0.5.1-dev.5 的发布页](https://github.com/ROSHANBOSS/AIPhotoStudio/releases/tag/v0.5.1-dev.5) 取得 Windows x64 免安装 ZIP，右键「全部提取」，打开 **AIPhotoStudio.exe**。用过 0.5.0 的用户请先在旧版备份图库。[下载与升级指南](portable.md)
+[下载 Windows x64 免安装版](https://github.com/ROSHANBOSS/AIPhotoStudio/releases/download/v0.5.1-dev.66/AIPhotoStudio-0.5.1-dev.66-windows-x64-portable.zip)，右键「全部提取」，打开 **AIPhotoStudio.exe**。已有旧版请先备份图库。[下载与升级指南](portable.md)
 
 ## 1　打开示例
 

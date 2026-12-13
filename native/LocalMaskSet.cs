@@ -49,6 +49,34 @@ namespace AIPhotoStudio
             public Stroke[] primary {get;set;}
             public List<MaskLayer> layers {get;set;}
             public AreaMark[] areas {get;set;}
+            public AreaMark[] faceGuards {get;set;}
+            public StrandRepair.Path[] strands {get;set;}
+            public HairColour.Edit[] hairColours {get;set;}
+            internal bool HasHairColours {get{return hairColours!=null&&hairColours.Length>0;}}
+            internal bool HasStrands {get{return strands!=null&&strands.Length>0;}}
+            internal bool HasTextureStrands {get{return strands!=null&&strands.Any(p=>p!=null&&p.repairVersion>=1);}}
+            internal bool RequiresMask22 {get{return primary!=null&&primary.Any(s=>s!=null&&FreeWarp(s.kind));}}
+            internal bool RequiresMask21 {get{return layers!=null&&layers.Any(l=>l!=null&&l.kind=="balancedSkin");}}
+            internal bool RequiresMask20 {get{return primary!=null&&primary.Any(s=>s!=null&&FrequencyBrush(s.kind));}}
+            internal bool RequiresMask19 {get{return areas!=null&&areas.Any(m=>m.TrackedWaist);}}
+            internal bool RequiresMask18 {get{return areas!=null&&areas.Any(m=>m.BoundedWaist);}}
+            internal bool RequiresMask17 {get{return areas!=null&&areas.Any(m=>m.PinnedEdge);}}
+            internal bool RequiresMask16 {get{return areas!=null&&areas.Any(m=>m.WristGuard);}}
+            internal bool RequiresMask15 {get{return areas!=null&&areas.Any(m=>m.SmoothWaist);}}
+            internal bool RequiresMask14 {get{return HasHairColours&&hairColours.Any(e=>e.Tapered)||areas!=null&&areas.Any(m=>m.FollowsCloth)||faceGuards!=null&&faceGuards.Any(m=>m.kind=="railShadowFit");}}
+            internal bool RequiresMask13 {get{return HasTextureStrands||HasHairColours||HasWaistContours||HasShoulderLevels||HasRailShadows||
+                layers!=null&&layers.Any(l=>l!=null&&StudioFinish.PortraitBrush(l.kind));}}
+            internal bool HasFaceGuards {get{return faceGuards!=null&&faceGuards.Length>0;}}
+            internal bool HasGuardRails {get{return areas!=null&&areas.Any(m=>m.kind=="guardRail");}}
+            internal bool HasWaistContours {get{return areas!=null&&areas.Any(m=>m.WaistContour);}}
+            internal bool HasShoulderLevels {get{return areas!=null&&areas.Any(m=>m.ShoulderLevel);}}
+            internal bool HasRailShadows {get{return faceGuards!=null&&faceGuards.Any(m=>m.kind=="railShadow"||m.kind=="railShadowFit");}}
+            internal bool HasGuardLines {get{return areas!=null&&areas.Any(m=>m.SharedLine);}}
+            internal AreaMark[] FaceGeometryGuards()
+            {
+                if(!HasGuardLines)return faceGuards;
+                return (faceGuards??new AreaMark[0]).Concat(areas.Where(m=>m.SharedLine)).ToArray();
+            }
             public PhotoAnnotation[] annotations {get;set;}
             internal bool HasAnnotations {get{return annotations!=null&&annotations.Length!=0;}}
             internal bool HasV6Edits {get{return areas!=null&&areas.Length>0||primary!=null&&primary.Any(UsesBrushV6)||
@@ -56,7 +84,7 @@ namespace AIPhotoStudio
             internal bool HasGradients {get{return layers.Any(l=>GradientKind(l.kind));}}
             internal bool HasV3Layers {get{return layers.Any(l=>RangeKind(l.kind)||l.kind=="skin"||l.kind=="backdrop");}}
             internal bool HasHandDetail {get{return layers.Any(l=>StudioFinish.HandDetail(l.kind));}}
-            internal bool HasSampleRepair {get{return primary.Any(s=>s.kind=="sampleRepair");}}
+            internal bool HasSampleRepair {get{return primary.Any(s=>s.kind=="sampleRepair"||StructureRepair(s.kind));}}
             internal bool HasV7Edits {get{return primary!=null&&primary.Any(s=>s.kind=="redEye");}}
             internal bool HasCombinations {get{return layers.Any(l=>l.kind=="combined");}}
             internal bool HasV8Edits {get{return HasCombinations||primary.Any(UsesSoftEdge)||layers.Any(l=>l.manualFace||l.strokes.Any(UsesSoftEdge));}}
@@ -77,8 +105,10 @@ namespace AIPhotoStudio
                 var copy=(MaskSet)MemberwiseClone();copy.CachedPath=null;
                 copy.primary=CopyStrokes(primary);
                 if(annotations!=null)copy.annotations=annotations.Select(a=>a.Copy()).ToArray();
-                if(areas!=null)copy.areas=areas.Select(m=>new AreaMark{kind=m.kind,radius=m.radius,
-                    points=m.points.Select(p=>new Mark{x=p.x,y=p.y}).ToArray()}).ToArray();
+                copy.areas=CopyAreas(areas);
+                copy.faceGuards=CopyAreas(faceGuards);
+                if(strands!=null)copy.strands=strands.Select(s=>s.Copy()).ToArray();
+                if(hairColours!=null)copy.hairColours=hairColours.Select(e=>e.Copy()).ToArray();
                 copy.layers=new List<MaskLayer>(layers.Count);
                 foreach(var layer in layers)
                 {
@@ -91,6 +121,10 @@ namespace AIPhotoStudio
                         faceSample=face==null?null:new StudioFinish.FaceSample{x=face.x,y=face.y,rx=face.rx,ry=face.ry}});
                 }
                 return copy;
+            }
+            private static AreaMark[] CopyAreas(AreaMark[] marks)
+            {
+                return marks==null?null:marks.Select(m=>m.Copy()).ToArray();
             }
             internal static Stroke[] CopyStrokes(Stroke[] strokes)
             {
@@ -150,8 +184,9 @@ namespace AIPhotoStudio
         }
         private static Stroke[] UnboundStrokes(Stroke[] marks)
         {
+            if(marks.Any(s=>FrequencyBrush(s.kind)))throw new InvalidDataException("分频笔迹必须绑定原片指纹。");
             if(marks.Any(s=>s.kind=="redEye"))throw new InvalidDataException("红眼标记必须绑定原片指纹。");
-            if(marks.Any(s=>s.kind=="sampleRepair"))throw new InvalidDataException("取样修复必须绑定原片指纹。");
+            if(marks.Any(s=>s.kind=="sampleRepair"||StructureRepair(s.kind)))throw new InvalidDataException("取样修复必须绑定原片指纹。");
             if(marks.Any(UsesBrushV6))throw new InvalidDataException("贴边笔迹必须绑定原片指纹。");
             return marks;
         }
@@ -180,11 +215,29 @@ namespace AIPhotoStudio
         }
         private static void ValidateSet(MaskSet set)
         {
-            if(set==null||set.version<1||set.version>9||set.sourceHash==null||set.sourceHash.Length!=44||
+            if(set==null||set.version<1||set.version>22||set.sourceHash==null||set.sourceHash.Length!=44||
                 Convert.FromBase64String(set.sourceHash).Length!=32||set.layers==null||set.layers.Count>MaxExtraMasks)
                 throw new InvalidDataException("独立蒙版资源或原片指纹无效。");
             Guid guid;
             PhotoAnnotations.Check(set.annotations);
+            StrandRepair.Validate(set.strands);
+            HairColour.Validate(set.hairColours);
+            if(set.RequiresMask22&&set.version<22)throw new InvalidDataException("独立液化需要第 22 版蒙版资源。");
+            if(set.RequiresMask21&&set.version<21)throw new InvalidDataException("自适应匹配肤色需要第 21 版蒙版资源。");
+            if(set.RequiresMask20&&set.version<20)throw new InvalidDataException("分频笔迹需要第 20 版蒙版资源。");
+            if(set.RequiresMask19&&set.version<19)throw new InvalidDataException("跟随衣缘需要第 19 版蒙版资源。");
+            if(set.RequiresMask18&&set.version<18)throw new InvalidDataException("限定衣缘需要第 18 版蒙版资源。");
+            if(set.RequiresMask17&&set.version<17)throw new InvalidDataException("固定衣缘外侧需要第 17 版蒙版资源。");
+            if(set.RequiresMask16&&set.version<16)throw new InvalidDataException("贴腕保护需要第 16 版蒙版资源。");
+            if(set.RequiresMask15&&set.version<15)throw new InvalidDataException("连续衣缘需要第 15 版蒙版资源。");
+            if(set.RequiresMask14&&set.version<14)throw new InvalidDataException("该局部修饰需要第 14 版蒙版资源。");
+            if(set.RequiresMask13&&set.version<13)throw new InvalidDataException("此局部修复需要第 13 版蒙版资源。");
+            if(set.HasStrands&&set.version<11)throw new InvalidDataException("沿线修发需要第 11 版蒙版资源。");
+            if(set.HasGuardRails&&set.version<12)throw new InvalidDataException("整根栏杆保护需要第 12 版蒙版资源。");
+            if((set.HasWaistContours||set.HasShoulderLevels)&&set.areas.Any(m=>(m.WaistContour||m.ShoulderLevel)&&!(m is ContourMark)))throw new InvalidDataException("手选衣缘缺少强度。");
+            if(set.HasGuardLines&&set.version<11)throw new InvalidDataException("直线保护需要第 11 版蒙版资源。");
+            if(set.faceGuards!=null&&set.faceGuards.Any(m=>m.SharedLine))throw new InvalidDataException("直线保护应保存到照片的共享区域。");
+            if(set.HasFaceGuards&&set.version<10)throw new InvalidDataException("五官形变保护需要第 10 版蒙版资源。");
             if(set.HasAnnotations&&set.version<9)throw new InvalidDataException("图片标注需要第 9 版资源。");
             var ids=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if(set.primaryName!=null)
@@ -266,6 +319,7 @@ namespace AIPhotoStudio
             }
             object areas;
             if(((IDictionary<string,object>)raw).TryGetValue("areas",out areas)&&areas!=null)set.areas=ReadAreas(areas);
+            if(((IDictionary<string,object>)raw).TryGetValue("faceGuards",out areas)&&areas!=null)set.faceGuards=ReadAreas(areas,true);
             ValidateSet(set);
             if(set.HasGradients||set.HasV3Layers)
                 foreach(var entry in (System.Collections.IEnumerable)((IDictionary<string,object>)raw)["layers"])
@@ -313,15 +367,29 @@ namespace AIPhotoStudio
         {
             set.RequireEditable();
             if(set.sourceHash!=null&&set.sourceHash!=hash)throw new InvalidOperationException("照片已被替换，已有蒙版属于另一份原片。");
-            set.sourceHash=hash;set.version=set.HasAnnotations?9:set.HasV8Edits?8:set.HasV7Edits?7:set.HasV6Edits?6:set.HasSampleRepair?5:set.HasHandDetail?4:set.HasV3Layers?3:set.HasGradients?2:1;ValidateSet(set);
+            set.sourceHash=hash;set.version=set.RequiresMask22?22:set.RequiresMask21?21:set.RequiresMask20?20:set.RequiresMask19?19:set.RequiresMask18?18:set.RequiresMask17?17:set.RequiresMask16?16:set.RequiresMask15?15:set.RequiresMask14?14:set.RequiresMask13?13:set.HasGuardRails?12:(set.HasGuardLines||set.HasStrands)?11:set.HasFaceGuards?10:set.HasAnnotations?9:set.HasV8Edits?8:set.HasV7Edits?7:set.HasV6Edits?6:set.HasSampleRepair?5:set.HasHandDetail?4:set.HasV3Layers?3:set.HasGradients?2:1;ValidateSet(set);
             return Store(Encoding.UTF8.GetBytes(MaskJson().Serialize(set)));
         }
-        internal static void ImportSet(byte[] bytes,string expected,int schema=16)
+        internal static void ImportSet(byte[] bytes,string expected,int schema=17)
         {
             if(bytes==null||bytes.Length>MaxMaskBytes||Digest(bytes)!=expected)
                 throw new InvalidDataException("随附的独立蒙版或指纹无效。");
             var set=Decode(bytes);
             if(set.sourceHash==null)throw new InvalidDataException("随附的独立蒙版缺少原片指纹。");
+            if(schema<39&&set.RequiresMask22)throw new InvalidDataException("独立液化需要第 39 版交换配方。");
+            if(schema<38&&set.RequiresMask21)throw new InvalidDataException("自适应匹配肤色需要第 38 版交换配方。");
+            if(schema<36&&set.RequiresMask20)throw new InvalidDataException("分频笔迹需要第 36 版交换配方。");
+            if(schema<34&&set.RequiresMask19)throw new InvalidDataException("跟随衣缘需要第 34 版交换配方。");
+            if(schema<33&&set.RequiresMask18)throw new InvalidDataException("限定衣缘需要第 33 版交换配方。");
+            if(schema<32&&set.RequiresMask17)throw new InvalidDataException("固定衣缘外侧需要第 32 版交换配方。");
+            if(schema<31&&set.RequiresMask16)throw new InvalidDataException("贴腕保护需要第 31 版交换配方。");
+            if(schema<30&&set.RequiresMask15)throw new InvalidDataException("连续衣缘需要第 30 版交换配方。");
+            if(schema<28&&set.RequiresMask14)throw new InvalidDataException("该局部修饰需要第 28 版交换配方。");
+            if(schema<26&&set.RequiresMask13)throw new InvalidDataException("此局部修复需要第 26 版交换配方。");
+            if(schema<25&&set.HasGuardRails)throw new InvalidDataException("整根栏杆保护需要第 25 版交换配方。");
+            if(schema<24&&set.HasGuardLines)throw new InvalidDataException("直线保护需要第 24 版交换配方。");
+            if(schema<24&&set.HasStrands)throw new InvalidDataException("沿线修发需要第 24 版交换配方。");
+            if(schema<17&&set.HasFaceGuards)throw new InvalidDataException("五官形变保护需要第 17 版交换配方。");
             if(schema<16&&set.HasAnnotations)throw new InvalidDataException("图片标注需要第 16 版交换配方。");
             if(schema<15&&set.HasV8Edits)throw new InvalidDataException("组合蒙版和手选人脸需要第 15 版交换配方。");
             if(schema<13&&set.HasV7Edits)throw new InvalidDataException("红眼标记需要第 13 版交换配方。");
@@ -341,7 +409,7 @@ namespace AIPhotoStudio
                 return Convert.ToBase64String(output.ToArray());
             }
         }
-        internal static void Unpack(string content,string expected,int schema=16)
+        internal static void Unpack(string content,string expected,int schema=17)
         {
             byte[] compressed=Convert.FromBase64String(content);
             using(var input=new GZipStream(new MemoryStream(compressed),CompressionMode.Decompress))
@@ -382,9 +450,9 @@ namespace AIPhotoStudio
         {
             if(Hash(values)==null)return true;
             var set=ReadOnlySet(values);
-            if(set.HasAnnotations)return false;
+            if(set.HasAnnotations||set.RequiresMask20)return false;
             if(Val(values,"local_smooth",0)!=0||values.Any(p=>p.Value!=0&&!StudioFinish.FabricGuard(p.Key)&&(StudioFinish.IsControl(p.Key)||StudioFinish.DetailControl(p.Key))))return false;
-            return !set.primary.Any(s=>s.strength>0&&(IsRepair(s.kind)||s.kind=="warp"&&Val(values,"local_warp",100)!=0));
+            return !set.primary.Any(s=>s.strength>0&&(IsRepair(s.kind)||IsWarp(s.kind)&&Val(values,"local_warp",100)!=0));
         }
         internal static MaskSet ViewportMask(IDictionary<string,double> values)
         {
@@ -392,7 +460,7 @@ namespace AIPhotoStudio
         }
         internal static bool SupportsNeighborhood(MaskSet set,IDictionary<string,double> values)
         {
-            return set==null||!set.HasAnnotations&&!set.HasV7Edits&&!set.primary.Any(s=>s.strength>0&&IsRepair(s.kind));
+            return set==null||!values.Any(p=>p.Value!=0&&(StudioFinish.SkinPick(p.Key)||StudioFinish.FeatureStroke(p.Key)))&&!set.HasWaistContours&&!set.HasShoulderLevels&&!set.HasStrands&&!set.HasHairColours&&!set.HasAnnotations&&!set.RequiresMask20&&!set.HasV7Edits&&!set.primary.Any(s=>s.strength>0&&IsRepair(s.kind));
         }
         internal static System.Windows.Int32Rect RequiredInput(MaskSet set,IDictionary<string,double> values,
             int width,int height,System.Windows.Int32Rect requested,CancellationToken cancel)
@@ -402,12 +470,21 @@ namespace AIPhotoStudio
             foreach(var layer in set.layers)
             {
                 if(Strength(values,layer.slot)==0)continue;
-                string finishKind=layer.kind=="fabric"?"clothes":layer.kind;
+                string finishKind=layer.kind=="fabric"?"clothes":layer.kind=="balancedSkin"?"matureSkin":layer.kind;
                 double finish=Val(values,ToneKey(layer.slot,"finish"),0);
                 if(finish!=0)halo+=StudioFinish.FinishRadius(finishKind,shortEdge);
+                if(Val(values,ToneKey(layer.slot,"matte"),0)>0)halo+=BackdropMatte.Radius(shortEdge);
                 halo+=PersonalRetouch.BlurRadius(shortEdge,Val(values,ToneKey(layer.slot,"backgroundBlur"),0));
                 double broad=Val(values,ToneKey(layer.slot,"broadfold"),0);
                 double fine=Val(values,ToneKey(layer.slot,"finefold"),0);
+                if(Val(values,ToneKey(layer.slot,"plaidfold"),0)!=0)halo+=StudioFinish.WeaveRadius(shortEdge);
+                if(Val(values,ToneKey(layer.slot,"spotselect"),0)!=0)halo+=StudioFinish.SpotRadius(shortEdge)+2;
+                if(Val(values,ToneKey(layer.slot,"shineguard"),0)!=0)halo+=2*StudioFinish.SpotRadius(shortEdge)+2;
+                if(Val(values,ToneKey(layer.slot,"bodyspots"),0)!=0)halo+=StudioFinish.SpotRadius(shortEdge)+2;
+                if(Val(values,ToneKey(layer.slot,"checkfold"),0)!=0)halo+=StudioFinish.WeaveRadius(shortEdge);
+                if(Val(values,ToneKey(layer.slot,"veil"),0)!=0)halo+=StudioFinish.FabricLightRadius(shortEdge)+2;
+                if(Val(values,ToneKey(layer.slot,"floor"),0)!=0)halo+=StudioFinish.ReflectionRadius(shortEdge)+2;
+                if(Val(values,ToneKey(layer.slot,"weavefold"),0)!=0)halo+=StudioFinish.WeaveRadius(shortEdge)+2;
                 if(broad!=0||fine!=0)halo+=StudioFinish.FoldRadius(finishKind,shortEdge,broad);
                 if(Val(values,ToneKey(layer.slot,"lensglare"),0)!=0||
                     (finish!=0||broad!=0||fine!=0)&&Val(values,ToneKey(layer.slot,"fabricguard"),0)!=0)
@@ -415,7 +492,7 @@ namespace AIPhotoStudio
             }
             int padX=halo,padY=halo;
             double warp=Val(values,"local_warp",100)/100;
-            if(warp>0&&set.primary.Any(s=>s.strength>0&&s.kind=="warp"))
+            if(warp>0&&set.primary.Any(s=>s.strength>0&&IsWarp(s.kind)))
             {
                 // Interpolated lattice offsets cannot exceed their largest node. Source-mask feedback
                 // only reduces displacement. Include both samples of the final bilinear read.
@@ -423,7 +500,7 @@ namespace AIPhotoStudio
                 double maxX=0,maxY=0;
                 for(int i=0;i<grid.Dx.Length;i++)
                 {
-                    maxX=Math.Max(maxX,Math.Abs(grid.Dx[i]));maxY=Math.Max(maxY,Math.Abs(grid.Dy[i]));
+                    maxX=Math.Max(maxX,Math.Abs(grid.Dx[i])+(grid.FreeX==null?0:Math.Abs(grid.FreeX[i])));maxY=Math.Max(maxY,Math.Abs(grid.Dy[i])+(grid.FreeY==null?0:Math.Abs(grid.FreeY[i])));
                 }
                 padX+=1+(int)Math.Ceiling(Math.Min(shortEdge*.08,maxX*warp));
                 padY+=1+(int)Math.Ceiling(Math.Min(shortEdge*.08,maxY*warp));
@@ -440,6 +517,7 @@ namespace AIPhotoStudio
             Func<int,int,double> background=null;
             int outputMode=0;
             double outputStrength=1;
+            BackdropMatte matte=null;
             foreach(var layer in set.layers)
             {
                 var beforeLayer=result;
@@ -448,6 +526,15 @@ namespace AIPhotoStudio
                 double finish=Val(values,ToneKey(layer.slot,"finish"),0);
                 double fine=Val(values,ToneKey(layer.slot,"finefold"),0),broad=Val(values,ToneKey(layer.slot,"broadfold"),0);
                 double skin=Val(values,ToneKey(layer.slot,"skintone"),0);
+                double plaid=Val(values,ToneKey(layer.slot,"plaidfold"),0);
+                double check=Val(values,ToneKey(layer.slot,"checkfold"),0);
+                double lensLiner=Val(values,ToneKey(layer.slot,"lensliner"),0),lensLash=Val(values,ToneKey(layer.slot,"lenslash"),0);
+                double axisHeight=Val(values,ToneKey(layer.slot,"axisheight"),0),axisWidth=Val(values,ToneKey(layer.slot,"axiswidth"),0);
+                double sideFill=Val(values,ToneKey(layer.slot,"sidefill"),0);
+                double selectSpots=Val(values,ToneKey(layer.slot,"spotselect"),0),shineGuard=Val(values,ToneKey(layer.slot,"shineguard"),0);
+                double bodySpots=Val(values,ToneKey(layer.slot,"bodyspots"),0),skinPick=Val(values,ToneKey(layer.slot,"skinpick"),0);
+                double veil=Val(values,ToneKey(layer.slot,"veil"),0), floor=Val(values,ToneKey(layer.slot,"floor"),0);
+                double weave=Val(values,ToneKey(layer.slot,"weavefold"),0);
                 double glare=Val(values,ToneKey(layer.slot,"lensglare"),0);
                 double blur=Val(values,ToneKey(layer.slot,"backgroundBlur"),0);
                 int setting=(int)Val(values,ToneKey(layer.slot,"backgroundOutput"),0);
@@ -455,17 +542,21 @@ namespace AIPhotoStudio
                 {
                     int w=region==null?result.PixelWidth:region.Width,h=region==null?result.PixelHeight:region.Height;
                     var coverage=BackdropCoverage(layer,w,h,region,cancel);
-                    if(setting>0){background=coverage;outputMode=setting;outputStrength=strength/100;}
+                    if(setting>0){
+                        background=coverage;outputMode=setting;outputStrength=strength/100;
+                        double cleanup=Val(values,ToneKey(layer.slot,"matte"),0);
+                        if(cleanup>0)matte=new BackdropMatte(layer,w,h,region,cleanup/100.0,cancel);
+                    }
                     if(blur>0)result=PersonalRetouch.Blur(result,coverage,PersonalRetouch.BlurRadius(Math.Min(w,h),blur),blur,cancel);
                 }
-                if(finish!=0||fine!=0||broad!=0||skin!=0||glare!=0)
+                if(finish!=0||fine!=0||broad!=0||veil>0||floor>0||weave!=0||plaid!=0||check!=0||skin!=0||glare!=0||bodySpots!=0||skinPick!=0||selectSpots>0||shineGuard>0||sideFill>0||axisHeight!=0||axisWidth!=0||lensLiner>0||lensLash>0)
                 {
                     int fullWidth=region==null?result.PixelWidth:region.Width, fullHeight=region==null?result.PixelHeight:region.Height;
                     int x0=region==null?0:region.Area.X,y0=region==null?0:region.Area.Y;
                     Func<int,int,double> coverage;
                     if(StudioFinish.HandDetail(layer.kind))
                     {
-                        var brush=new DetailBrush(layer.strokes,fullWidth,fullHeight,cancel);
+                        var brush=new DetailBrush(layer.strokes,fullWidth,fullHeight,cancel,layer.kind=="browFiber");
                         coverage=(x,y)=>brush.At(x+x0,y+y0);
                     }
                     else
@@ -486,12 +577,42 @@ namespace AIPhotoStudio
                         }
                         measured=region.SkinReferences[layer.slot];
                     }
-                    string finishKind=layer.kind=="fabric"?"clothes":layer.kind;
+                    string finishKind=layer.kind=="fabric"?"clothes":layer.kind=="balancedSkin"?"matureSkin":layer.kind;
                     var beforeFolds=result;
                     result=StudioFinish.Apply(result,finishKind,finish,coverage,layer.faceSample,cancel,shortEdge,measured);
                     result=StudioFinish.Refine(result,finishKind,fine,broad,skin,coverage,layer.faceSample,cancel,shortEdge,measured);
                     if(StudioFinish.Garment(layer.kind))
                         result=StudioFinish.SurfaceDetail(beforeFolds,result,Val(values,ToneKey(layer.slot,"fabricguard"),0),coverage,shortEdge,cancel);
+                    if(plaid>0&&StudioFinish.Garment(layer.kind))result=StudioFinish.RelievePlaidFold(result,plaid,coverage,shortEdge,cancel);
+                    if(check>0&&StudioFinish.Garment(layer.kind))result=StudioFinish.RelievePlaidFold(result,check,coverage,shortEdge,cancel,true);
+                    if(veil>0&&StudioFinish.Garment(layer.kind))result=StudioFinish.ShapeLight(result,veil,coverage,shortEdge,false,cancel);
+                    if(floor>0&&(layer.kind=="backdrop"||layer.kind=="fabric"))result=StudioFinish.ShapeLight(result,floor,coverage,shortEdge,true,cancel);
+                    if(weave>0&&StudioFinish.Garment(layer.kind))result=StudioFinish.RelieveWeaveFold(result,weave,coverage,shortEdge,cancel);
+                    if(finishKind=="matureSkin"&&sideFill>0){
+                        var fillMask=new DetailBrush(layer.strokes,fullWidth,fullHeight,cancel);
+                        result=StudioFinish.RefinePaintedSkin(result,sideFill,(x,y)=>fillMask.At(x+x0,y+y0,0,true),shortEdge,null,cancel,3);
+                    }
+                    if(finishKind=="matureSkin"&&selectSpots>0)
+                        result=StudioFinish.RefinePaintedSkin(result,selectSpots,coverage,shortEdge,null,cancel,1);
+                    if(finishKind=="matureSkin"&&shineGuard>0)
+                        result=StudioFinish.RefinePaintedSkin(result,shineGuard,coverage,shortEdge,null,cancel,2);
+                    if(finishKind=="matureSkin"&&bodySpots>0)
+                        result=StudioFinish.RefinePaintedSkin(result,bodySpots,coverage,shortEdge,null,cancel);
+                    if(finishKind=="matureSkin"&&skinPick>0){
+                        int first=Array.FindIndex(layer.strokes,s=>s.kind=="maskPaint"&&s.strength>0&&s.points.Length>0);
+                        if(first>=0&&first+1<layer.strokes.Length){
+                            var target=new DetailBrush(layer.strokes.Skip(first+1).ToArray(),fullWidth,fullHeight,cancel);
+                            var anchor=new DetailBrush(new[]{layer.strokes[first]},fullWidth,fullHeight,cancel);
+                            Func<int,int,double> targetOnly=(x,y)=>target.At(x,y)*(1-anchor.At(x,y));
+                            Func<int,int,double> feathered=null;
+                            if(layer.kind=="balancedSkin")feathered=(x,y)=>target.At(x,y,0,true)*(1-anchor.At(x,y));
+                            result=StudioFinish.RefinePaintedSkin(result,skinPick,targetOnly,shortEdge,layer.strokes[first].points[0],cancel,0,feathered);
+                        }
+                    }
+                    if(finishKind=="matureSkin"&&(lensLiner>0||lensLash>0))
+                        result=ApplyLensInk(result,layer.strokes,lensLiner,lensLash,cancel,values);
+                    if(finishKind=="matureSkin"&&(axisHeight!=0||axisWidth!=0))
+                        result=ApplyFeatureStroke(result,layer.strokes,axisHeight,axisWidth,Val(values,ToneKey(layer.slot,"axisguard"),0),cancel);
                     if(glare!=0)result=StudioFinish.SurfaceDetail(result,null,glare,coverage,shortEdge,cancel);
                 }
                 var tone=new Dictionary<string,double>();
@@ -509,7 +630,8 @@ namespace AIPhotoStudio
                 }
                 result=LayerStrength(beforeLayer,result,strength,cancel);
             }
-            if(background!=null)result=ReplaceBackdrop(result,background,outputMode,outputStrength,cancel);
+            if(set.RequiresMask20)result=FrequencyPass(result,set.primary,cancel);
+            if(background!=null)result=ReplaceBackdrop(result,background,outputMode,outputStrength,cancel,matte);
             return CloseRedactions(result,set.areas,region,cancel);
         }
     }

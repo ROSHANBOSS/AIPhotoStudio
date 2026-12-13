@@ -13,9 +13,23 @@ namespace AIPhotoStudio
     {
         internal static bool Supported(string kind) { return kind=="skin" || kind=="clothes" || kind=="backdrop"; }
         internal static bool Predicted(string kind) { return kind=="hair" || Supported(kind); }
-        internal static bool HandDetail(string kind) { return kind=="lens" || kind=="fabric"; }
+        internal static bool HandDetail(string kind) { return kind=="lens" || kind=="fabric" || PortraitBrush(kind); }
         internal static bool Garment(string kind) { return kind=="clothes" || kind=="fabric"; }
         internal static bool FabricGuard(string key) { return LocalEdits.ExtraKey(key)&&key.EndsWith("_fabricguard",StringComparison.Ordinal); }
+        internal static bool PlaidFold(string key) { return LocalEdits.ExtraKey(key)&&key.EndsWith("_plaidfold",StringComparison.Ordinal); }
+        internal static bool FeatureStroke(string key){
+            return LocalEdits.ExtraKey(key)&&(key.EndsWith("_lensliner",StringComparison.Ordinal)||key.EndsWith("_lenslash",StringComparison.Ordinal)||key.EndsWith("_axisheight",StringComparison.Ordinal)||key.EndsWith("_axiswidth",StringComparison.Ordinal)||key.EndsWith("_axisguard",StringComparison.Ordinal));
+        }
+        internal static bool PaintedDetail(string key){
+            return LocalEdits.ExtraKey(key)&&(key.EndsWith("_sidefill",StringComparison.Ordinal)||key.EndsWith("_spotselect",StringComparison.Ordinal)||key.EndsWith("_shineguard",StringComparison.Ordinal));
+        }
+        internal static bool SkinPick(string key) { return LocalEdits.ExtraKey(key)&&key.EndsWith("_skinpick",StringComparison.Ordinal); }
+        internal static bool BodySpots(string key) { return LocalEdits.ExtraKey(key)&&key.EndsWith("_bodyspots",StringComparison.Ordinal); }
+        internal static bool CheckFold(string key) { return LocalEdits.ExtraKey(key)&&key.EndsWith("_checkfold",StringComparison.Ordinal); }
+        internal static bool MatteKey(string key){return LocalEdits.ExtraKey(key)&&key.EndsWith("_matte",StringComparison.Ordinal);}
+        internal static bool Veil(string key){return LocalEdits.ExtraKey(key)&&key.EndsWith("_veil",StringComparison.Ordinal);}
+        internal static bool FloorGlare(string key){return LocalEdits.ExtraKey(key)&&key.EndsWith("_floor",StringComparison.Ordinal);}
+        internal static bool WeaveFold(string key) { return LocalEdits.ExtraKey(key)&&key.EndsWith("_weavefold",StringComparison.Ordinal); }
         internal static bool RequiresV10(string key)
         {
             return FabricGuard(key)||LocalEdits.ExtraKey(key)&&key.EndsWith("_lensglare",StringComparison.Ordinal);
@@ -24,19 +38,27 @@ namespace AIPhotoStudio
         internal static bool RequiresV8(IDictionary<string,double> values) { return values!=null && values.Any(p=>IsControl(p.Key)&&p.Value!=0); }
         internal static bool DetailControl(string key)
         {
-            return LocalEdits.ExtraKey(key)&&(key.EndsWith("_finefold",StringComparison.Ordinal)||
+            return LocalEdits.ExtraKey(key)&&(MatteKey(key)||Veil(key)||FloorGlare(key)||FeatureStroke(key)||PaintedDetail(key)||BodySpots(key)||SkinPick(key)||CheckFold(key)||PlaidFold(key)||WeaveFold(key)||key.EndsWith("_finefold",StringComparison.Ordinal)||
                 key.EndsWith("_broadfold",StringComparison.Ordinal)||key.EndsWith("_skintone",StringComparison.Ordinal)||PersonalRetouch.IsBlurKey(key)||RequiresV10(key));
         }
         internal static bool Allows(string kind,string key)
         {
-            if(PersonalRetouch.IsBlurKey(key))return kind=="backdrop";
-            if(FabricGuard(key))return Garment(kind);
+            if(FeatureStroke(key)||PaintedDetail(key)||BodySpots(key)||SkinPick(key))return kind=="matureSkin"||kind=="balancedSkin";
+            if(PortraitBrush(kind))return IsControl(key);
+            if(Veil(key))return Garment(kind);
+            if(FloorGlare(key))return kind=="backdrop"||kind=="fabric";
+            if(MatteKey(key)||PersonalRetouch.IsBlurKey(key))return kind=="backdrop";
+            if(FabricGuard(key)||WeaveFold(key)||PlaidFold(key)||CheckFold(key))return Garment(kind);
             if(RequiresV10(key))return kind=="lens";
             if(IsControl(key))return Supported(kind)||kind=="fabric";
             return key.EndsWith("_skintone",StringComparison.Ordinal)?kind=="skin":Garment(kind)||kind=="backdrop";
         }
         internal static string Name(string kind)
         {
+            if(kind=="browFiber")return "眉毛补笔";
+            if(kind=="enamel")return "牙釉质";
+            if(kind=="matureSkin")return "皮肤细纹";
+            if(kind=="balancedSkin")return "自适应匹配肤色";
             if(kind=="lens")return "镜片反光";
             if(kind=="fabric")return "精细衣料";
             return kind=="skin"?"脸颈与手臂":kind=="backdrop"?"背景布":kind=="clothes"?"衣服":"头发";
@@ -96,11 +118,13 @@ namespace AIPhotoStudio
 
         internal static int FinishRadius(string kind,int shortEdge)
         {
+            if(PortraitBrush(kind))return DetailSpan(kind,shortEdge);
             return kind=="skin"?0:Math.Max(2,Math.Min(64,(int)Math.Round(shortEdge*(kind=="clothes"?.013:.023))));
         }
         internal static BitmapSource Apply(BitmapSource source,string kind,double strength,Func<int,int,double> coverage,FaceSample face,CancellationToken cancel,int sourceShortEdge=0,SkinReference measured=null)
         {
             if(strength==0)return source;
+            if(PortraitBrush(kind))return ApplyPortraitBrush(source,kind,strength,coverage,cancel,sourceShortEdge);
             if(!Supported(kind))throw new ArgumentException("请选择肤色、衣服或背景布选区。");
             var src=source.Format==PixelFormats.Rgba64?source:new FormatConvertedBitmap(source,PixelFormats.Rgba64,null,0);
             bool skin=kind=="skin";

@@ -62,17 +62,19 @@ namespace AIPhotoStudio
             lock(gate) {
                 string slots=String.Join(",",ids.Select(id=>"?"));
                 string columns=marks&&!grid?"NULL,NULL FROM photo_review q":"q.evidence,f.sha256 FROM photo_review q LEFT JOIN photo_sources f ON f.photo_id=q.photo_id";
-                var rows=db.Rows("SELECT q.photo_id,q.mark,q.blur,q.eyes,"+columns+" WHERE q.photo_id IN ("+slots+") AND q.photo_id NOT IN (SELECT photo_id FROM removed_photos)",ids);
+                // Burst choices are review metadata. Keep the grid's marks-only query cheap.
+                string choice=marks?"NULL":"(SELECT value FROM settings WHERE name='review-burst:'||q.photo_id)";
+                var rows=db.Rows("SELECT q.photo_id,q.mark,q.blur,q.eyes,"+choice+","+columns+" WHERE q.photo_id IN ("+slots+") AND q.photo_id NOT IN (SELECT photo_id FROM removed_photos)",ids);
                 int level=grid?SetReviewSensitivity(new Dictionary<string,object>()):1;
                 var overrides=(marks?new List<object[]>():db.Rows("SELECT photo_id,source,frame,face_key,verdict FROM photo_eye_reviews WHERE photo_id IN ("+slots+")",ids)).ToLookup(r=>(string)r[0]);
                 return rows.Select(r=>{
-                    var evidence=r[4]==null?null:json.Deserialize<SetEvidence>((string)r[4]);
+                    var evidence=r[5]==null?null:json.Deserialize<SetEvidence>((string)r[5]);
                     // Older analyses remain readable until reanalysis. v3 already has source-bound face anchors.
-                    if(evidence!=null && ((evidence.version<2 || evidence.version>SetReviewPixels.Version) || !MatchesRegisteredSource(evidence.source,r[5])))
+                    if(evidence!=null && ((evidence.version<2 || evidence.version>SetReviewPixels.Version) || !MatchesRegisteredSource(evidence.source,r[6])))
                         evidence=null;
                     if(!marks)AttachEyeReviews(evidence,overrides[(string)r[0]]);
                     var q=grid&&evidence!=null&&evidence.quality!=null?evidence.quality[level]:null;
-                    return new {id=r[0],mark=r[1],blur=r[2],eyes=r[3],evidence=marks?null:evidence,
+                    return new {id=r[0],mark=r[1],blur=r[2],eyes=r[3],burst=r[4],evidence=marks?null:evidence,
                         exposure=q==null?null:new {frame=evidence.frame,over=q.over,under=q.under}};
                 }).ToArray();
             }
@@ -147,6 +149,83 @@ namespace AIPhotoStudio
                 if(value=="auto")db.Run("DELETE FROM photo_eye_reviews WHERE photo_id=? AND source=? AND frame=? AND face_key=?",id,source,frame,anchor);
                 else db.Run("INSERT OR REPLACE INTO photo_eye_reviews(photo_id,source,frame,face_key,verdict) VALUES(?,?,?,?,?)",id,source,frame,anchor,value);
                 return value;
+            });
+        }
+
+        // A group ID is issued only for the full explicit selection. The UI
+        // cannot append to a hidden group or overwrite a more recent decision.
+        internal string[] SetReviewBurst(Dictionary<string,object> args)
+        {
+            Fields(args,"mode","ids","expected");
+            string mode=TextArg(args,"mode",10);
+            var items=Sequence(Arg(args,"ids"),400);
+            var ids=items.OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
+            var expected=Sequence(Arg(args,"expected"),400).OfType<string>().ToArray();
+            if(!(mode=="group"||mode=="alone"||mode=="auto")||ids.Length<(mode=="group"?2:1)||
+                items.Count!=ids.Length||ids.Length!=expected.Length||ids.Any(s=>s.Length==0||s.Length>100))
+                throw new ArgumentException("挑片列表无效。");
+            lock(gate) return db.Transaction(true,delegate {
+                var group=Guid.NewGuid().ToString("N");
+                var result=new string[ids.Length];
+                for(int i=0;i<ids.Length;i++){
+                    string id=ids[i],key="review-burst:"+id;
+                    RequirePhoto(id);
+                    if(((string)db.Scalar("SELECT value FROM settings WHERE name=?",key)??"")!=expected[i])
+                        throw new InvalidOperationException("分组已更新，请重新打开审片窗口。");
+                    if(mode=="auto")db.Run("DELETE FROM settings WHERE name=?",key);
+                    else {
+                        result[i]=mode=="alone"?"alone":group+"/"+i.ToString("D3",CultureInfo.InvariantCulture);
+                        db.Run("INSERT OR IGNORE INTO photo_review(photo_id) VALUES(?)",id);
+                        db.Run("INSERT OR REPLACE INTO settings(name,value) VALUES(?,?)",key,result[i]);
+                    }
+                }
+                return result;
+            });
+        }
+
+        // Optional per-reference sampling notes. No photographs or automatic
+        // identity data are generated. Loading never applies a photo adjustment.
+        internal object SetMatchNotes(Dictionary<string,object> args)
+        {
+            Fields(args,"id","revision","expected","notes");
+            string id=TextArg(args,"id",100),key="match-notes/1/"+id;
+            long revision=IntegerArg(args,"revision");
+            bool write=args.ContainsKey("notes");
+            lock(gate) return db.Transaction<object>(write,delegate {
+                CheckSetPhoto(id,revision);
+                string value=(string)db.Scalar("SELECT value FROM settings WHERE name=?",key);
+                string version=value==null?"":value.Substring(0,32);
+                if(!write)return new {version,notes=value==null?"":value.Substring(32)};
+                if((Arg(args,"expected") as string)!=version)
+                    throw new InvalidOperationException("分组已更新，请重新打开审片窗口。");
+                string notes=Arg(args,"notes") as string;
+                if(notes==null||notes.Length>512000)throw new ArgumentException("取样记录过大，请减少目标照片。");
+                if(notes.Length==0){
+                    db.Run("DELETE FROM settings WHERE name=?",key);
+                    return new {version="",notes=""};
+                }
+                var pairs=Sequence(json.DeserializeObject(notes),7);
+                if(pairs.Count==0)throw new ArgumentException("挑片列表无效。");
+                foreach(object raw in pairs){
+                    var group=raw as Dictionary<string,object>;
+                    if(group==null)throw new ArgumentException("挑片列表无效。");
+                    Fields(group,"excluded","picks");
+                    BoolArg(group,"excluded");
+                    var picks=Arg(group,"picks") as Dictionary<string,object>;
+                    if(picks==null||picks.Count>0&&!picks.ContainsKey(id))throw new ArgumentException("挑片列表无效。");
+                    foreach(var item in picks){
+                        var pick=item.Value as Dictionary<string,object>;
+                        if(pick==null)throw new ArgumentException("挑片列表无效。");
+                        Fields(pick,"revision","digest","regions","person","side","suggested","skipped","omitted");
+                        CheckSetPhoto(item.Key,IntegerArg(pick,"revision"));
+                        TextArg(pick,"digest",128);
+                        var regions=Arg(pick,"regions") as Dictionary<string,object>;
+                        if(regions==null||regions.Keys.Any(k=>k!="skin"))throw new ArgumentException("挑片列表无效。");
+                    }
+                }
+                string next=NewId();
+                db.Run("INSERT OR REPLACE INTO settings(name,value) VALUES(?,?)",key,next+notes);
+                return new {version=next,notes};
             });
         }
 

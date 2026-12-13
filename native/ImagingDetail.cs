@@ -55,7 +55,21 @@ namespace AIPhotoStudio
                 double dr=chromaNoise*(redDiff/chromaWeight-r+oldY),db=chromaNoise*(blueDiff/chromaWeight-b+oldY);
                 r+=dr;b+=db;g-=(redWeight*dr+blueWeight*db)/greenWeight;
             }
-            if(lumaWeight>0){double d=lumaNoise*(meanY/lumaWeight-centerY);r+=d;g+=d;b+=d;}
+            if(lumaWeight>0){
+                double d=lumaNoise*(meanY/lumaWeight-centerY);
+#if !STABLE
+                if(sharp>0||clarity>0){
+                    // The subsequent sharpener cannot recover a colour channel
+                    // already clipped by a negative luminance correction.
+                    double headroom=Math.Max(0,d>0?65535-Math.Max(r,Math.Max(g,b)):Math.Min(r,Math.Min(g,b)));
+                    if(Math.Abs(d)>.65*headroom){
+                        double excess=Math.Abs(d)-.65*headroom;
+                        d-=Math.Sign(d)*excess*excess/(excess+.35*headroom);
+                    }
+                }
+#endif
+                r+=d;g+=d;b+=d;
+            }
         }
 
         private static int Limit(int pos, int size) { return pos < 0 ? 0 : pos >= size ? size - 1 : pos; }
@@ -129,7 +143,17 @@ namespace AIPhotoStudio
                         FineMean(src, width, height, x, y, p, luma, out meanR, out meanG, out meanB, out soft);
                         r += (meanR - r) * noise; g += (meanG - g) * noise; b += (meanB - b) * noise;
                         double fine = luma - soft;
-                        change += sharp * 1.5 * fine / (1 + Math.Abs(fine) / 6500);
+                        double gain=sharp;
+#if !STABLE
+                        // Stacked sharpening can put the suppressed fine noise
+                        // straight back into flat shadows. Preserve strong edges.
+                        if(gain>0&&(lumaNoise>0||noise>0)){
+                            double flat=1-ImagingRecipe.Ramp(340,2450,Math.Abs(fine));
+                            double shadow=1-ImagingRecipe.Ramp(6500,31800,luma);
+                            gain*=1-.85*flat*shadow*Math.Min(1,lumaNoise+noise);
+                        }
+#endif
+                        change += gain * 1.5 * fine / (1 + Math.Abs(fine) / 6500);
                     }
                     if (clarity != 0)
                     {
@@ -138,6 +162,26 @@ namespace AIPhotoStudio
                         change += clarity * (.28 + 2.9 * level * (1 - level)) * broad / (1 + Math.Abs(broad) / 11500);
                     }
                     if(chromaNoise>0||lumaNoise>0)SeparateNoise(src,width,height,x,y,luma,ref r,ref g,ref b);
+#if !STABLE
+                    // Preserve hue near white and black by limiting the common
+                    // displacement before one channel runs out of headroom.
+                    if ((sharp > 0 || clarity > 0) && change != 0)
+                    {
+                        double extent = Math.Abs(change), direction = change > 0 ? 1 : -1;
+                        // Smoothly taper large signed high-pass corrections.
+                        // A soft knee avoids posterised contours along fine hair.
+                        double excess = Math.Max(0, extent - 180);
+                        extent -= excess * excess / (1150 + excess);
+                        double room = direction > 0 ? 65535 - Math.Max(r, Math.Max(g,b)) : Math.Min(r, Math.Min(g,b));
+                        if (room <= 0) extent = 0;
+                        else if (extent > .65 * room)
+                        {
+                            double extra = extent - .65 * room;
+                            extent -= extra * extra / (extra + .35 * room);
+                        }
+                        change = direction * extent;
+                    }
+#endif
                     r += change; g += change; b += change;
                 }
                 dest[destStart] = Sample(r); dest[destStart + 1] = Sample(g);

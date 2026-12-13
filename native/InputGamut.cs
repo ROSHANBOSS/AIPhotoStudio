@@ -97,7 +97,7 @@ namespace AIPhotoStudio
         }
 
         // ICC.1 matrix/TRC input or display profiles. Read encoded input before WIC maps it to the integer working surface.
-        private sealed class MatrixProfile
+        internal sealed class MatrixProfile
         {
             internal readonly Func<double,double>[] Curves = new Func<double,double>[3];
             internal readonly double[,] ToSrgb = new double[3,3];

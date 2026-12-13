@@ -81,7 +81,9 @@ namespace AIPhotoStudio
                 {
                     if(pick.ShowDialog(owner)!=DialogResult.OK)return null;
                     await StartOriginalIndex(true);
-                    return await Task.Run(()=>work.ExportLibrary(pick.FileName,closing.Token));
+                    string project=args.ContainsKey("project")?TextOf(args,"project"):null;
+                    string stamp=project==null?null:TextOf(args,"stamp");
+                    return await Task.Run(()=>work.ExportLibrary(pick.FileName,closing.Token,project:project,stamp:stamp));
                 }
             }
             if(method=="libraryRestore")

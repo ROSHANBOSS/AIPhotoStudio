@@ -2,7 +2,7 @@ import {Photo,invoke} from './model';
 import {detectPortraits} from './portrait-detector';
 import {detectMask} from './mask-detector';
 
-export type MatchRole='skin'|'background'|'hair';
+export type MatchRole='skin'|'background'|'hair'|'lip'|'sky';
 export type FaceEffect={x:number;y:number;rx:number;ry:number;cuts:number[][]};
 type Ellipse={x:number;y:number;rx:number;ry:number};
 export type HairField={left:number;top:number;width:number;height:number;bytes:string;stamp:string};

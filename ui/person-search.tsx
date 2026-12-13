@@ -6,8 +6,10 @@ import {usePeople} from './people';
 import {faceAtPoint} from './face-point';
 
 type Box=BodyPerson['box'];
+export type OutlineItem={number:number;box:Box};
+type OutlineReview={items:OutlineItem[];update:(box:Box)=>void;selected:number;choose:(item:OutlineItem)=>void;skip:()=>void};
 type Candidate={person:number;face:boolean;body:boolean;changed:boolean;box:Box};
-type Search={key:string;phase:'draw'|'manualDraw'|'manualPreview'|'busy'|'preview'|'empty'|'saving';box?:Box;candidate?:Candidate;token?:string;message?:string;onOutlineSaved?:(revision:number)=>void};
+type Search={key:string;outline?:OutlineReview;phase:'draw'|'manualDraw'|'manualPreview'|'busy'|'preview'|'empty'|'saving';box?:Box;candidate?:Candidate;token?:string;message?:string;onOutlineSaved?:(revision:number)=>void};
 export function usePersonSearch(id:string|undefined,revision:number,enabled:boolean,onSaved:(state:Snapshot,index:number)=>void,manual:()=>void){
   const key=id+'/'+revision;
   const [job,setJob]=useState<Search|null>(null);
@@ -22,11 +24,11 @@ export function usePersonSearch(id:string|undefined,revision:number,enabled:bool
   useEffect(()=>{order.current++;setJob(null);return release;},[key,enabled]);
   const cancel=()=>{order.current++;release();setJob(null);};
   const begin=()=>{order.current++;release();setJob({key,phase:'draw'});};
-  const beginManual=()=>{order.current++;release();setJob({key,phase:'manualDraw',onOutlineSaved:active?.onOutlineSaved});};
+  const beginManual=()=>{order.current++;release();setJob({key,phase:'manualDraw',outline:active?.outline,onOutlineSaved:active?.onOutlineSaved});};
   async function pointScan(point:NormalizedPoint){
     if(!id||!enabled)return;
     const seq=++order.current,live=()=>seq===order.current&&current.current.key===key&&current.current.enabled;
-    const onOutlineSaved=active?.onOutlineSaved;
+    const onOutlineSaved=active?.onOutlineSaved,outline=active?.outline;
     const area={x:clamp(point.x-.20,0,.60),y:clamp(point.y-.20,0,.60),w:.40,h:.40};
     setJob({key,phase:'busy',message:'正在点击位置附近拟合人脸框…'});
     try{
@@ -35,9 +37,11 @@ export function usePersonSearch(id:string|undefined,revision:number,enabled:bool
       if(!live())return;
       const b=input.box,draft=await faceAtPoint(await decodeBodyInput(input.image),{x:(point.x-b.x)/b.w,y:(point.y-b.y)/b.h});
       if(!live())return;
-      if(!draft){setJob({key,phase:'manualDraw',onOutlineSaved,message:'点击位置的轮廓证据不足，请拖出人脸椭圆。'});return;}
-      setJob({key,phase:'manualPreview',onOutlineSaved,box:{x:b.x+draft.x*b.w,y:b.y+draft.y*b.h,w:draft.w*b.w,h:draft.h*b.h}});
-    }catch{if(live())setJob({key,phase:'manualDraw',onOutlineSaved,message:'无法自动拟合此处的人脸，请拖出椭圆。'});}
+      if(!draft){setJob({key,phase:'manualDraw',onOutlineSaved,outline,message:'点击位置的轮廓证据不足，请拖出人脸椭圆。'});return;}
+      const box={x:b.x+draft.x*b.w,y:b.y+draft.y*b.h,w:draft.w*b.w,h:draft.h*b.h};
+      outline?.update(box);
+      setJob({key,phase:'manualPreview',onOutlineSaved,outline,box});
+    }catch{if(live())setJob({key,phase:'manualDraw',onOutlineSaved,outline,message:'无法自动拟合此处的人脸，请拖出椭圆。'});}
   }
   async function confirmManual(){
     if(!id||active?.phase!=='manualPreview'||!active.box)return;
@@ -68,7 +72,7 @@ export function usePersonSearch(id:string|undefined,revision:number,enabled:bool
       if(!live())return;
       // Run the two local graphs separately. A tight face-only or partly occluded crop
       // can legitimately yield one set of features without a reliable articulated body.
-      const faces=await detectPortraits(image);
+      const faces=await detectPortraits(image,true);
       if(!live())return;
       if(faces.meshes.length>1)throw Error('框内发现多张人脸，请缩小范围，只保留一位人物。');
       // A failed optional pose model must not discard a verified face from this crop.
@@ -76,7 +80,7 @@ export function usePersonSearch(id:string|undefined,revision:number,enabled:bool
       if(!live())return;
       if(pose.people>1)throw Error('框内发现多个人体，请缩小范围，只保留一位人物。');
       if(!faces.meshes.length&&!pose.people)throw Error('框内未检测到可靠的人脸或人体。');
-      const candidate=await invoke<Candidate>('personRegionPreview',{...base,token:input.token,mesh:faces.meshes[0],pose:pose.subjects[0]});
+      const candidate=await invoke<Candidate>('personRegionPreview',{...base,token:input.token,mesh:faces.meshes[0],eyeVisibility:faces.eyeVisibility[0],pose:pose.subjects[0]});
       if(live())setJob({key,phase:'preview',box,candidate,token:input.token});
     }catch(e){if(live())setJob({key,phase:'empty',box,message:messageOf(e)});}
   }
@@ -93,10 +97,13 @@ export function usePersonSearch(id:string|undefined,revision:number,enabled:bool
       setJob(null);onSaved(result,result.targetPerson);
     }catch(e){if(seq===order.current)setJob({...active,phase:'empty',message:messageOf(e)});}
   }
-  const suggest=(box:Box,onOutlineSaved:(revision:number)=>void)=>{order.current++;release();setJob({key,phase:'manualPreview',box,onOutlineSaved});};
+  const suggest=(box:Box,onOutlineSaved:(revision:number)=>void,outline?:OutlineReview)=>{
+    order.current++;release();setJob({key,phase:'manualPreview',box,onOutlineSaved,outline});
+  };
   return {active,begin,beginManual,cancel,search,pointScan,apply,confirmManual,suggest,mark:(box:Box)=>{
-    if(box.w<.004||box.h<.004){setJob({key,phase:'manualDraw',onOutlineSaved:active?.onOutlineSaved,message:'请框住整张脸，再确认选区。'});return;}
-    setJob({key,phase:'manualPreview',box,onOutlineSaved:active?.onOutlineSaved});
+    if(box.w<.004||box.h<.004){setJob({key,phase:'manualDraw',outline:active?.outline,onOutlineSaved:active?.onOutlineSaved,message:'请框住整张脸，再确认选区。'});return;}
+    active?.outline?.update(box);
+    setJob({key,phase:'manualPreview',box,onOutlineSaved:active?.onOutlineSaved,outline:active?.outline});
   },manual:()=>{cancel();manual();}};
 }
 type Controller=ReturnType<typeof usePersonSearch>;
@@ -130,6 +137,7 @@ export function PersonSearchControls({disabled}:{disabled:boolean}){
     <div className="segment-actions">
       {job.phase==='preview'&&<button className="primary small" disabled={disabled} onClick={()=>void search.apply()}>{candidate!.changed?'采用补检结果':'选中已有的人物'}</button>}
       {job.phase==='manualPreview'&&<button className="primary small" disabled={disabled} onClick={()=>void search.confirmManual()}>{job.onOutlineSaved?'采用侧脸范围':'保存手选人脸'}</button>}
+      {job.phase==='manualPreview'&&job.outline&&<button type="button" className="secondary small" disabled={disabled} onClick={job.outline.skip}>跳过此范围</button>}
       {['manualPreview','empty'].includes(job.phase)&&<button className="secondary small" disabled={disabled} onClick={search.beginManual}>{job.phase==='empty'?'手动补选人脸':'重画人脸范围'}</button>}
       {['empty','preview'].includes(job.phase)&&<button className="secondary small" disabled={disabled} onClick={search.begin}>重新框选</button>}
       {job.phase==='empty'&&<button className="secondary small" disabled={disabled} onClick={search.manual}>改用手绘蒙版</button>}
@@ -145,22 +153,51 @@ export function PersonSearchOverlay(){
   const start=useRef<NormalizedPoint|null>(null);
   const [pending,setPending]=useState<Box|null>(null);
   const job=search.active;
+  const drag=useRef<{x:number;y:number;box:Box;resize:boolean;pointer:number}|null>(null);
+  const [adjust,setAdjust]=useState<Box|null>(null);
+  const review=job?.phase==='manualPreview'?job.outline:undefined;
+  useEffect(()=>{drag.current=null;setAdjust(null);start.current=null;setPending(null);},[review,job?.phase]);
   if(!job)return null;
   const position=(e:React.PointerEvent<HTMLDivElement>)=>{
     const rect=e.currentTarget.getBoundingClientRect();
     return {x:clamp((e.clientX-rect.left)/rect.width,0,1),y:clamp((e.clientY-rect.top)/rect.height,0,1)};
   };
   const manual=job.phase==='manualDraw'||job.phase==='manualPreview',drawing=job.phase==='draw'||job.phase==='manualDraw';
-  const box=drawing?pending:job.candidate?.box||job.box;
+  const box=drawing?pending:adjust||job.candidate?.box||job.box;
+  const adjusted=(e:React.PointerEvent<HTMLDivElement>)=>{
+    const from=drag.current!;
+    const p=position(e),dx=p.x-from.x,dy=p.y-from.y,b=from.box;
+    if(from.resize)return {...b,w:clamp(b.w+dx,.004,1-b.x),h:clamp(b.h+dy,.004,1-b.y)};
+    return {...b,x:clamp(b.x+dx,0,1-b.w),y:clamp(b.y+dy,0,1-b.h)};
+  };
   return <div className="person-search-overlay" aria-label="框选补检区域" onPointerDown={e=>{
-    e.stopPropagation();if(!drawing||e.button!==0)return;
+    e.stopPropagation();
+    if(!e.isPrimary||e.button!==0)return;
+    if(review&&box&&e.target instanceof HTMLElement&&e.target.closest('[data-drag-outline]')){
+      e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId);
+      drag.current={...position(e),box,resize:!!e.target.closest('[data-resize-outline]'),pointer:e.pointerId};return;
+    }
+    if(!drawing)return;
     start.current=position(e);setPending(null);e.currentTarget.setPointerCapture(e.pointerId);
-  }} onPointerMove={e=>{e.stopPropagation();if(start.current)setPending(bounds(start.current,position(e)));}}
+  }} onPointerMove={e=>{e.stopPropagation();if(drag.current?.pointer===e.pointerId)setAdjust(adjusted(e));else if(e.isPrimary&&start.current)setPending(bounds(start.current,position(e)));}}
     onPointerUp={e=>{
-      e.stopPropagation();if(!start.current)return;
+      e.stopPropagation();
+      if(drag.current?.pointer===e.pointerId){
+        const updated=adjusted(e);drag.current=null;setAdjust(null);search.mark(updated);return;
+      }
+      if(!e.isPrimary||!start.current)return;
       const rect=bounds(start.current,position(e));start.current=null;setPending(null);
       if(manual&&rect.w<.004&&rect.h<.004)void search.pointScan(position(e));else if(manual)search.mark(rect);else void search.search(rect);
-    }} onPointerCancel={()=>{start.current=null;setPending(null);}} onDoubleClick={e=>e.stopPropagation()}>
-    {box&&<div className="person-search-rect" style={{borderRadius:manual?'50%':undefined,left:100*box.x+'%',top:100*box.y+'%',width:100*box.w+'%',height:100*box.h+'%'}}/>}
+    }} onPointerCancel={()=>{drag.current=null;setAdjust(null);start.current=null;setPending(null);}} onDoubleClick={e=>e.stopPropagation()}>
+    {review&&review.items.map(item=>{
+      const selected=item.number===review.selected;
+      const b=selected&&box?box:item.box;
+      const style={left:b.x*100+'%',top:b.y*100+'%',width:b.w*100+'%',height:b.h*100+'%'};
+      return selected?<div key={item.number} data-drag-outline className="outline-choice is-current" style={style}>
+        <b>{item.number}</b><i data-resize-outline title="拖动调整人脸范围"/></div>:
+        <button type="button" key={item.number} className="outline-choice" style={style} onClick={()=>review.choose(item)}
+          aria-label={'在原图核对侧脸 '+item.number}><b>{item.number}</b></button>;
+    })}
+    {box&&!review&&<div className="person-search-rect" style={{borderRadius:manual?'50%':undefined,left:100*box.x+'%',top:100*box.y+'%',width:100*box.w+'%',height:100*box.h+'%'}}/>}
   </div>;
 }

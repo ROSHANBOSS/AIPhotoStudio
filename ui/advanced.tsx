@@ -1,4 +1,5 @@
 import React, {useLayoutEffect, useRef, useState} from 'react';
+import {KnotEditor} from './curve-knots';
 import {Control, Values, clamp, displayValue, quantize} from './model';
 
 const channels = [
@@ -57,6 +58,10 @@ export function CurveEditor({list,initialKey,values,locks,disabled,version,rows,
       {points.slice(1,-1).map((p,i)=><ellipse key={i} cx={(i+1)*50} cy={100-p*100} rx="3" ry="2.7" fill={locks.includes(controlsByAnchor[i]!.key)?'#848484':'#f0d0a5'} stroke="#46403a" strokeWidth=".7"/>)}
     </svg>
     {rows(controls)}
+    {list.some(c=>c.key.startsWith('knot_'))&&<details className="local-section" key={channel} open={initialKey?.startsWith('knot_')||undefined}>
+      <summary>自由点曲线 <small>{[1,2,3,4,5].filter(n=>values['knot_'+channel+'_'+n+'_x']).length} / 5</small></summary>
+      <KnotEditor key={version.split('@')[0]+':'+channel} {...{list,initialKey,values,locks,disabled,version,rows,draft,commit,cancel,channel}} color={channels.find(c=>c.id===channel)?.color??'#ddd'}/>
+    </details>}
   </div>;
 }
 

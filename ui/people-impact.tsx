@@ -10,7 +10,7 @@ export function PeopleImpact({id,revision,edge,space,clipping,preview}:{id:strin
     out.width=1;out.height=1;setError(false);
     if(!base.ready||!base.image||!preview)return;
     const read=async(frame:Preview)=>{
-      const img=new Image();img.src=frame.image;await img.decode();
+      const img=new Image();img.crossOrigin="anonymous";img.src=frame.image;await img.decode();
       const buffer=document.createElement('canvas');buffer.width=img.naturalWidth;buffer.height=img.naturalHeight;
       const ctx=buffer.getContext('2d')!;ctx.drawImage(img,0,0);return ctx.getImageData(0,0,buffer.width,buffer.height);
     };
@@ -22,7 +22,11 @@ export function PeopleImpact({id,revision,edge,space,clipping,preview}:{id:strin
         pixels[i]=32;pixels[i+1]=223;pixels[i+2]=209;pixels[i+3]=changed?105:0;
       }
       out.width=b.width;out.height=b.height;out.getContext('2d')!.putImageData(b,0,0);
-    }).catch(()=>{if(live)setError(true);});
+    }).catch(()=>{
+      if(!live)return;
+      if(base.image?.image.startsWith('https://preview.aiphoto.invalid/_overview/'))base.fallback();
+      else setError(true);
+    });
     return ()=>{live=false;};
   },[base.ready,base.image,preview]);
   return <><canvas ref={canvas} role="img" aria-label="当前提案改变的像素" style={{position:'absolute',inset:0,width:'100%',height:'100%',pointerEvents:'none'}}/>

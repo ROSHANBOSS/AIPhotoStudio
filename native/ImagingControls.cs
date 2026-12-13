@@ -25,6 +25,11 @@ namespace AIPhotoStudio
         public static readonly ControlSpec[] Controls = MakeControls();
         public static readonly Dictionary<string, Dictionary<string, double>> Presets = MakePresets();
 
+        internal static bool VersionColor(string key)
+        {
+            return GlobalColorKeys.Contains(key)&&!key.StartsWith("lut_",StringComparison.Ordinal);
+        }
+
         private static ControlSpec Spec(string key, string label, string group, double min, double max, double step)
         {
             return new ControlSpec { key = key, label = label, group = group, min = min, max = max, step = step, initial = 0 };
@@ -45,6 +50,14 @@ namespace AIPhotoStudio
             for (int i = 0; i < Channels.Length; i++)
                 foreach (int anchor in new[] { 25, 50, 75 })
                     list.Add(Spec("curve_" + Channels[i] + "_" + anchor, channelNames[i] + " · " + anchor + "%", "RGB 曲线", -100, 100, 1));
+#if !STABLE
+            for(int i=0;i<Channels.Length;i++)for(int n=1;n<=5;n++){
+                var key="knot_"+Channels[i]+"_"+n;
+                var label=channelNames[i]+" · 自由点 "+n;
+                list.Add(Spec(key+"_x",label+" 输入","RGB 曲线",0,254,1));
+                list.Add(Spec(key+"_y",label+" 输出","RGB 曲线",0,255,1));
+            }
+#endif
             string[] bandNames = { "红色", "橙色", "黄色", "绿色", "青色", "蓝色", "紫色", "洋红" };
             for (int i = 0; i < Bands.Length; i++)
             {
@@ -81,6 +94,24 @@ namespace AIPhotoStudio
                 list.Add(Spec(LocalEdits.ToneKey(slot,"finish"),"修整强度","独立蒙版",0,100,1));
                 list.Add(Spec(LocalEdits.ToneKey(slot,"finefold"),"淡化细褶","独立蒙版",0,100,1));
                 list.Add(Spec(LocalEdits.ToneKey(slot,"broadfold"),"淡化粗褶","独立蒙版",0,100,1));
+#if !STABLE
+                list.Add(Spec(LocalEdits.ToneKey(slot,"plaidfold"),"格纹布料淡褶","独立蒙版",0,100,1));
+                list.Add(Spec(LocalEdits.ToneKey(slot,"lensliner"),"镜片内淡眼线","独立蒙版",0,100,1));
+                list.Add(Spec(LocalEdits.ToneKey(slot,"lenslash"),"镜片内淡睫毛膏","独立蒙版",0,100,1));
+                list.Add(Spec(LocalEdits.ToneKey(slot,"axisheight"),"单侧高度","独立蒙版",-100,100,1));
+                list.Add(Spec(LocalEdits.ToneKey(slot,"axiswidth"),"单侧宽度","独立蒙版",-100,100,1));
+                list.Add(Spec(LocalEdits.ToneKey(slot,"axisguard"),"细线保护","独立蒙版",0,100,1));
+                list.Add(Spec(LocalEdits.ToneKey(slot,"sidefill"),"侧脸局部补光","独立蒙版",0,100,1));
+                list.Add(Spec(LocalEdits.ToneKey(slot,"spotselect"),"选区自动找斑","独立蒙版",0,100,1));
+                list.Add(Spec(LocalEdits.ToneKey(slot,"shineguard"),"局部控油保妆","独立蒙版",0,100,1));
+                list.Add(Spec(LocalEdits.ToneKey(slot,"bodyspots"),"局部密斑淡化","独立蒙版",0,100,1));
+                list.Add(Spec(LocalEdits.ToneKey(slot,"skinpick"),"按第一笔匹配肤色","独立蒙版",0,100,1));
+                list.Add(Spec(LocalEdits.ToneKey(slot,"checkfold"),"细格保纹淡褶","独立蒙版",0,100,1));
+                list.Add(Spec(LocalEdits.ToneKey(slot,"veil"),"薄纱与拖尾提层次","独立蒙版",0,100,1));
+                list.Add(Spec(LocalEdits.ToneKey(slot,"matte"),"换底发缘净色","独立蒙版",0,100,1));
+                list.Add(Spec(LocalEdits.ToneKey(slot,"floor"),"压低地面反光","独立蒙版",0,100,1));
+                list.Add(Spec(LocalEdits.ToneKey(slot,"weavefold"),"纹理衣料祛皱","独立蒙版",0,100,1));
+#endif
                 list.Add(Spec(LocalEdits.ToneKey(slot,"skintone"),"柔和肤色过渡","独立蒙版",0,100,1));
                 list.Add(Spec(LocalEdits.ToneKey(slot,"lensglare"),"淡化镜片反光","独立蒙版",0,100,1));
                 list.Add(Spec(LocalEdits.ToneKey(slot,"backgroundBlur"),"背景虚化","独立蒙版",0,100,1));
@@ -89,7 +120,7 @@ namespace AIPhotoStudio
             list.Add(Spec("frame_turn","顺时针旋转 90°",FrameGeometry.Group,0,3,1));
             list.Add(Spec("frame_mirror","水平镜像",FrameGeometry.Group,0,1,1));
             list.Add(Spec("frame_angle","拉直角度",FrameGeometry.Group,-45,45,.1));
-            list.Add(Spec("frame_ratio","裁切比例",FrameGeometry.Group,0,4,1));
+            list.Add(Spec("frame_ratio","裁切比例",FrameGeometry.Group,0,5,1));
             list.Add(Spec("frame_trim_x","宽度裁减",FrameGeometry.Group,0,99,.1));
             list.Add(Spec("frame_trim_y","高度裁减",FrameGeometry.Group,0,99,.1));
             list.Add(Spec("frame_pan_x","原图水平位置",FrameGeometry.Group,-100,100,.1));

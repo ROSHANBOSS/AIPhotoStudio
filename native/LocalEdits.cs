@@ -77,7 +77,24 @@ namespace AIPhotoStudio
             return any?text.ToString():null;
         }
         private static string Digest(byte[] bytes) {using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","").ToLowerInvariant();}
-        internal static bool IsRepair(string kind) { return kind=="heal"||kind=="sampleRepair"; }
+        internal static bool FreeWarp(string kind)
+        {
+#if STABLE
+            return false;
+#else
+            return kind=="freeWarp";
+#endif
+        }
+        internal static bool IsWarp(string kind){return kind=="warp"||FreeWarp(kind);}
+        internal static bool StructureRepair(string kind)
+        {
+#if STABLE
+            return false;
+#else
+            return kind=="structureHeal"||kind=="textureHeal";
+#endif
+        }
+        internal static bool IsRepair(string kind) { return kind=="heal"||kind=="sampleRepair"||StructureRepair(kind); }
         private static void CheckSampleFields(object raw)
         {
             var entries=raw as IEnumerable;
@@ -85,7 +102,7 @@ namespace AIPhotoStudio
             foreach(object entry in entries)
             {
                 var fields=entry as IDictionary<string,object>;object kind,points;
-                if(fields==null||!fields.TryGetValue("kind",out kind)||!Object.Equals(kind,"sampleRepair")&&!Object.Equals(kind,"redEye"))continue;
+                if(fields==null||!fields.TryGetValue("kind",out kind)||!Object.Equals(kind,"sampleRepair")&&!Object.Equals(kind,"redEye")&&!StructureRepair(kind as string)&&!FrequencyBrush(kind as string))continue;
                 if(fields.Count!=4||!fields.ContainsKey("radius")||!fields.ContainsKey("strength")||
                     !fields.TryGetValue("points",out points)||!(points is IEnumerable))
                     throw new ArgumentException("取样修复只接受原片内的两个位置、半径和强度。");
@@ -107,9 +124,9 @@ namespace AIPhotoStudio
             int points=0;
             foreach(var s in strokes)
             {
-                if(s==null||!(new[]{"paint","erase","maskPaint","maskErase","protect","warp","heal","sampleRepair","redEye"}).Contains(s.kind)||s.points==null||s.points.Length==0||
-                    ((s.kind=="warp"||s.kind=="sampleRepair")&&s.points.Length!=2)||((s.kind=="heal"||s.kind=="redEye")&&s.points.Length!=1)||
-                    !(s.kind=="redEye"?s.radius>=.001&&s.radius<=.08:s.radius>=.005&&s.radius<=.45)||!(s.strength>=0&&s.strength<=1))
+                if(s==null||(!FreeWarp(s.kind)&&!StructureRepair(s.kind)&&!FrequencyBrush(s.kind)&&!(new[]{"paint","erase","maskPaint","maskErase","protect","warp","heal","sampleRepair","redEye"}).Contains(s.kind))||s.points==null||s.points.Length==0||
+                    ((IsWarp(s.kind)||s.kind=="sampleRepair")&&s.points.Length!=2)||((s.kind=="heal"||s.kind=="redEye"||StructureRepair(s.kind))&&s.points.Length!=1)||
+                    (StructureRepair(s.kind)&&s.radius>.06)||!(s.kind=="redEye"?s.radius>=.001&&s.radius<=.08:s.radius>=.005&&s.radius<=.45)||!(s.strength>=0&&s.strength<=1))
                     throw new ArgumentException("无效的局部笔画。");
                 points+=s.points.Length;
                 if(points>8192||s.points.Any(p=>p==null||!(p.x>=0&&p.x<=1&&p.y>=0&&p.y<=1)))throw new ArgumentException("笔画过长或坐标超出照片。");
@@ -190,16 +207,17 @@ namespace AIPhotoStudio
         private sealed class Grid
         {
             internal readonly int W,H; internal readonly float[] Mask,WarpMask,Protect,Dx,Dy;
-            internal readonly float[] GradientScale;
+            internal readonly float[] GradientScale,FreeX,FreeY;
             internal readonly double Step; private readonly double imageW,imageH;
             internal readonly Int32Rect ActivePixels;
-            internal int Bytes {get{return Mask.Length*sizeof(float)*(4+(WarpMask==Mask?0:1)+(GradientScale==null?0:1));}}
+            internal int Bytes {get{return Mask.Length*sizeof(float)*(4+(FreeX==null?0:2)+(WarpMask==Mask?0:1)+(GradientScale==null?0:1));}}
             internal Grid(int w,int h,Stroke[] strokes,CancellationToken cancel=default(CancellationToken),byte[] alpha=null,byte[] guard=null,bool gradientCorrections=false)
             {
                 imageW=w;imageH=h;
                 Step=Math.Max(.5,Math.Max(Math.Min(w,h)/220.0,Math.Max(w,h)/1000.0));
                 W=(int)Math.Ceiling(w/Step)+2;H=(int)Math.Ceiling(h/Step)+2;
                 Mask=new float[W*H];Protect=new float[W*H];Dx=new float[W*H];Dy=new float[W*H];
+                if(strokes.Any(s=>FreeWarp(s.kind))){FreeX=new float[W*H];FreeY=new float[W*H];}
                 if(gradientCorrections)
                 {
                     GradientScale=new float[W*H];
@@ -216,6 +234,7 @@ namespace AIPhotoStudio
                 if(guard!=null)
                     for(int y=0;y<H;y++)for(int x=0;x<W;x++)
                         Protect[y*W+x]=(float)(1-SamplePrediction(guard,(x*Step+.5)/w,(y*Step+.5)/h));
+                if(FreeX!=null)LimitFreeWarp(cancel);
                 int left=W,right=-1,top=H,bottom=-1;
                 for(int y=0;y<H;y++)
                 {
@@ -231,14 +250,43 @@ namespace AIPhotoStudio
                     ActivePixels=new Int32Rect(x0,y0,Math.Max(0,x1-x0),Math.Max(0,y1-y0));
                 }
             }
+            // Keep the slope of the inverse map below one for each connected
+            // patch. Restoring one side should never rescale the opposite side.
+            private void LimitFreeWarp(CancellationToken cancel)
+            {
+                var seen=new bool[W*H];
+                var queue=new int[W*H];
+                for(int start=0;start<seen.Length;start++){
+                    if(start%W==0)cancel.ThrowIfCancellationRequested();
+                    if(seen[start]||FreeX[start]==0&&FreeY[start]==0)continue;
+                    int count=1;queue[0]=start;seen[start]=true;
+                    double horizontal=0,vertical=0;
+                    for(int i=0;i<count;i++){
+                        int j=queue[i],x=j%W;
+                        for(int side=0;side<4;side++){
+                            int k=side==0?j-1:side==1?j+1:side==2?j-W:j+W;
+                            if(k<0||k>=seen.Length||side==0&&x==0||side==1&&x==W-1)continue;
+                            double dx=FreeX[j]-FreeX[k],dy=FreeY[j]-FreeY[k];
+                            if(side<2)horizontal=Math.Max(horizontal,dx*dx+dy*dy);
+                            else vertical=Math.Max(vertical,dx*dx+dy*dy);
+                            if(seen[k]||FreeX[k]==0&&FreeY[k]==0)continue;
+                            queue[count++]=k;seen[k]=true;
+                        }
+                    }
+                    double slope=Math.Sqrt(horizontal+vertical)/Step;
+                    if(slope<=.80)continue;
+                    float scale=(float)(.80/slope);
+                    for(int i=0;i<count;i++){int j=queue[i];FreeX[j]*=scale;FreeY[j]*=scale;}
+                }
+            }
             private void Raster(Stroke s,bool updateWarpMask,CancellationToken cancel)
             {
-                if(IsRepair(s.kind)||s.kind=="redEye")return;
+                if(IsRepair(s.kind)||s.kind=="redEye"||FrequencyBrush(s.kind))return;
                 var edge=s as EdgeStroke;
                 var weights=new float[W*H];
                 double radius=s.radius*Math.Min(imageW,imageH)/Step;
                 // Displacements live on a regular lattice and fade to fixed nodes near the mask boundary.
-                bool warp=s.kind=="warp";
+                bool warp=IsWarp(s.kind);
                 int count=warp?1:s.points.Length;
                 int minX=W,maxX=0,minY=H,maxY=0;
                 for(int i=0;i<count;i++)
@@ -275,7 +323,12 @@ namespace AIPhotoStudio
                             Mask[j]+=a*(1-Mask[j]);if(updateWarpMask)WarpMask[j]+=a*(1-WarpMask[j]);break;
                         case "erase":case "maskErase":
                             Mask[j]*=1-a;if(updateWarpMask)WarpMask[j]*=1-a;
-                            if(s.kind=="erase"){Dx[j]*=1-a;Dy[j]*=1-a;}break;
+                            if(s.kind=="erase"){
+                                Dx[j]*=1-a;Dy[j]*=1-a;
+                                if(FreeX!=null){FreeX[j]*=1-a;FreeY[j]*=1-a;}
+                            }
+                            break;
+                        case "freeWarp":FreeX[j]-=(float)(mx*a);FreeY[j]-=(float)(my*a);break;
                         case "protect":Protect[j]+=a*(1-Protect[j]);break;
                         case "warp":Dx[j]-=(float)(mx*a);Dy[j]-=(float)(my*a);break;
                     }
@@ -308,7 +361,8 @@ namespace AIPhotoStudio
         }
         public static BitmapSource ApplyDraft(BitmapSource source,IDictionary<string,double> values,object strokes,CancellationToken cancel)
         {
-            return ApplyStrokes(source,values,Validate(strokes),cancel);
+            var checkedStrokes=Validate(strokes);
+            return FrequencyPass(ApplyStrokes(source,values,checkedStrokes,cancel),checkedStrokes,cancel);
         }
         // Brush additions and erasures compose into offset + scale * gradient.
         // Keep the geometry analytic through final rendering, even at zero feather.
@@ -329,11 +383,12 @@ namespace AIPhotoStudio
             double warp=Val(values,"local_warp",100)/100;
             double strength=Val(values,"local_strength",100)/100;
             bool hasColor=strength>0&&(ev!=0||sat!=0||smooth!=0||shadows!=0||highlights!=0||temperature!=0);
-            bool hasWarp=warp!=0&&strokes.Any(s=>s.kind=="warp"&&s.strength>0);
+            bool free=warp!=0&&strokes.Any(s=>FreeWarp(s.kind)&&s.strength>0);
+            bool hasWarp=free||warp!=0&&strokes.Any(s=>s.kind=="warp"&&s.strength>0);
             if(strokes.Any(s=>IsRepair(s.kind)&&s.strength>0))source=SpotHealing.Apply(source,strokes,cancel);
             bool combined=set!=null&&slot>0&&set.Layer(slot).combination!=null;
             bool analytic=gradient!=null||range!=null||combined;
-            if((!analytic&&(slot==0||set.Layer(slot).alpha==null)&&!strokes.Any(s=>(s.kind=="paint"||s.kind=="maskPaint")&&s.strength>0)) ||
+            if((!free&&!analytic&&(slot==0||set.Layer(slot).alpha==null)&&!strokes.Any(s=>(s.kind=="paint"||s.kind=="maskPaint")&&s.strength>0)) ||
                 (!hasColor&&!hasWarp))return source;
             // The local tone sliders use the same linear-luminance curve as their global counterparts.
             var tone=ToneFor(shadows,highlights);
@@ -345,7 +400,8 @@ namespace AIPhotoStudio
             var grid=combined||analytic&&strokes.Length==0?null:set==null?new Grid(fullW,fullH,strokes,cancel):CoverageGrid(set,slot,fullW,fullH,cancel,analytic);
             var composed=combined?OperandField(set,slot,fullW,fullH,cancel):null;
             var output=new WriteableBitmap(w,h,source.DpiX,source.DpiY,PixelFormats.Rgba64,null);
-            double maxShift=hasWarp?Math.Min(shiftLimit,grid.Dy.Select(d=>Math.Abs((double)d)).Max()):0;
+            double maxShift=hasWarp?Math.Min(shiftLimit,grid.Dy.Select(d=>Math.Abs((double)d)).Max()+
+                (free?grid.FreeY.Select(d=>Math.Abs((double)d)).Max():0)):0;
             int halo=hasWarp?(int)Math.Ceiling(maxShift)+3:(smooth>0?1:0),band=Math.Max(1,Math.Min(64,2097152/stride));
             ushort[] dst=new ushort[checked(band*w*4)];
             var input=new ushort[checked(Math.Min(h,band+2*halo)*w*4)];
@@ -385,11 +441,19 @@ namespace AIPhotoStudio
                         {
                             double warpMask=grid.WarpMask==grid.Mask?mask:grid.At(grid.WarpMask,gx,gy)*unprotected;
                             if(!hasColor)mask=warpMask;
-                            if(mask<=.00001&&warpMask<=.00001){Array.Copy(input,original,dst,o,4);continue;}
+                            double ux=free?grid.At(grid.FreeX,gx,gy)*warp*unprotected:0;
+                            double uy=free?grid.At(grid.FreeY,gx,gy)*warp*unprotected:0;
+                            if(mask<=.00001&&warpMask<=.00001&&ux==0&&uy==0){Array.Copy(input,original,dst,o,4);continue;}
                             double sx=Clamp(gx+Clamp(grid.At(grid.Dx,gx,gy)*warp*warpMask,-shiftLimit,shiftLimit),originX,originX+w-1);
                             double sy=Clamp(gy+Clamp(grid.At(grid.Dy,gx,gy)*warp*warpMask,-shiftLimit,shiftLimit),originY+top,originY+bottom-1);
                             double sourceMask=grid.At(grid.WarpMask,sx,sy)*(1-grid.At(grid.Protect,sx,sy));
                             sx=gx+(sx-gx)*sourceMask;sy=gy+(sy-gy)*sourceMask;
+                            if(ux!=0||uy!=0){
+                                double tx=Clamp(gx+Clamp(sx-gx+ux,-shiftLimit,shiftLimit),originX,originX+w-1);
+                                double ty=Clamp(gy+Clamp(sy-gy+uy,-shiftLimit,shiftLimit),originY+top,originY+bottom-1);
+                                double allowed=1-grid.At(grid.Protect,tx,ty);
+                                sx+=(tx-sx)*allowed;sy+=(ty-sy)*allowed;
+                            }
                             ix=(int)sx-originX;iy=(int)sy-originY;j=((iy-top)*w+ix)*4;
                             int k=ix==w-1?j:j+4,j2=iy==bottom-1?j:j+w*4,k2=iy==bottom-1?k:k+w*4;
                             double fx=sx-(int)sx,fy=sy-(int)sy;
